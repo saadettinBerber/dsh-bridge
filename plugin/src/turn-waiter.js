@@ -1,0 +1,110 @@
+import { notFound } from './errors.js'
+import { summarizeTurn } from './transcript.js'
+
+/**
+ * Resolve the outcome of one user message: first it must be claimed into a
+ * turn (queued messages wait behind the running turn), then that turn must
+ * end. A bridge prompt is found by the rpcId dsh echoes into its source; a
+ * message a slash command queued has no rpcId and is found by its message id.
+ * Every phase is re-probed from the live session log, so a caller that timed
+ * out can resume the wait with the same key.
+ */
+export async function awaitPromptOutcome(ctx, { sessionId, rpcId, messageId, timeoutMs }) {
+  const deadline = Date.now() + timeoutMs
+  const key = { rpcId, messageId }
+  const claimed = await waitUntil(ctx, sessionId, deadline, (session) => userMessageSeq(session, key))
+  if (claimed === undefined) return { status: 'queued', sessionId, ...key }
+  return awaitTurnEndAfter(ctx, { sessionId, ...key, afterSeq: claimed, deadline })
+}
+
+export async function awaitTurnEndAfter(ctx, { sessionId, rpcId, messageId, afterSeq, deadline }) {
+  const ended = await waitUntil(ctx, sessionId, deadline, (session) => turnEndAfter(session, afterSeq))
+  if (ended === undefined) return { status: 'running', sessionId, rpcId, messageId, afterSeq }
+  const session = ctx.sessions.get(sessionId)
+  if (session === undefined) throw notFound('session left the live store before its turn could be read', { sessionId })
+  await ctx.sessions.flush(session)
+  return { status: 'done', sessionId, rpcId, messageId, ...summarizeTurn(session.snapshotEvents(), afterSeq, ended) }
+}
+
+/** The log after `afterSeq`, waiting until something is appended or the deadline passes (then nothing). */
+export async function awaitEventsAfter(ctx, { sessionId, afterSeq, deadline }) {
+  const events = await waitUntil(ctx, sessionId, deadline, (session) => {
+    const fresh = eventsAfter(session, afterSeq)
+    return fresh.length === 0 ? undefined : fresh
+  })
+  return events ?? []
+}
+
+export function liveStatus(ctx, sessionId) {
+  const agent = ctx.agents.get(sessionId)
+  const session = ctx.sessions.get(sessionId)
+  return {
+    sessionId,
+    live: agent !== undefined,
+    running: agent?.status === 'running',
+    seq: session?.seq ?? -1,
+    lastTurn: session === undefined ? undefined : lastTurnStart(session)?.data?.turn,
+  }
+}
+
+export function openTurnStartSeq(ctx, sessionId) {
+  const session = ctx.sessions.get(sessionId)
+  return session === undefined ? undefined : lastTurnStart(session)?.seq
+}
+
+/** Log index equals seq (dense, zero-based), so a suffix read starts right after afterSeq. */
+function eventsAfter(session, afterSeq) {
+  return session.snapshotEvents(Math.max(0, afterSeq + 1))
+}
+
+function userMessageSeq(session, { rpcId, messageId }) {
+  const matches = rpcId === undefined ? (data) => data?.id === messageId : (data) => data?.source?.rpcId === rpcId
+  const hit = session.snapshotEvents().find((event) => event.type === 'user/message' && matches(event.data))
+  return hit?.seq
+}
+
+function turnEndAfter(session, afterSeq) {
+  const hit = eventsAfter(session, afterSeq).find((event) => event.type === 'turn/end')
+  return hit?.seq
+}
+
+function lastTurnStart(session) {
+  return session.snapshotEvents().findLast((event) => event.type === 'turn/start')
+}
+
+/** Probe now, then on every event of this session, until the probe yields a value or the deadline passes. */
+function waitUntil(ctx, sessionId, deadline, probe) {
+  const probeNow = () => {
+    const session = ctx.sessions.get(sessionId)
+    return session === undefined ? undefined : probe(session)
+  }
+  const immediate = probeNow()
+  if (immediate !== undefined) return Promise.resolve(immediate)
+  return new Promise((resolve) => subscribeUntil(ctx, sessionId, deadline, probeNow, resolve))
+}
+
+/** `global` because session events are emitted from Agent scopes; dsh's own follow() listens the same way. */
+function subscribeUntil(ctx, sessionId, deadline, probeNow, resolve) {
+  let settled = false
+  const finish = (value) => {
+    if (settled) return
+    settled = true
+    unsubscribe()
+    clearTimeout(timer)
+    void release()
+    resolve(value)
+  }
+  // Ends the wait when the plugin unloads, so a pending timer never holds a stopping dsh web open.
+  const release = ctx.effect(() => () => finish(undefined), 'dsh-bridge: pending wait')
+  const unsubscribe = ctx.on('session/event', (session) => {
+    if (session.id !== sessionId) return
+    try {
+      const value = probeNow()
+      if (value !== undefined) finish(value)
+    } catch (error) {
+      console.warn('[dsh-bridge] turn-waiter probe failed; giving up this wait:', error)
+      finish(undefined)
+    }
+  }, { global: true })
+  const timer = setTimeout(() => finish(undefined), Math.max(0, deadline - Date.now()))
+}

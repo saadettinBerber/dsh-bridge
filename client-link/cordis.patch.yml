@@ -1,0 +1,4 @@
+# dsh-client-link bundle patch: lists the plugin in the profile, which makes dsh serve its browser half.
+- insert:
+    - id: client-link
+      name: dsh-client-link

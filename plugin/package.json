@@ -1,0 +1,13 @@
+{
+  "name": "dsh-bridge",
+  "version": "0.7.0",
+  "description": "Loopback HTTP bridge over the live dsh web runtime so an external CLI (Claude Code) can list sessions, send tasks, wait for the turn to end and read transcripts.",
+  "type": "module",
+  "main": "index.js",
+  "files": ["index.js", "src", "cordis.patch.yml", "README.md"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "scripts": { "test": "node --test test/*.test.js" },
+  "peerDependencies": { "@deepseek-ai/cordis": "^4.0.2" },
+  "dshTarget": "0.2.2-rc.1",
+  "license": "MIT"
+}

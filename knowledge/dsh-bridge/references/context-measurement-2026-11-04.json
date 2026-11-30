@@ -1,0 +1,341 @@
+{
+  "method": {
+    "source": "Outbound OpenAI-compatible JSON requests captured from pinned DSH 0.2.1-rc.5 running this checkout’s bridge plugin.",
+    "isolation": "Loopback fake provider; temporary HOME and DSH_HOME; temporary workspace/profile; no configured real credentials read; no GPU or model inference. HOME has no user profile/default-model settings, and each preset uses an explicit per-session fake model.",
+    "tokenEstimate": "Approximate only: ceil(Unicode code-point count / 4), a coarse English-oriented heuristic. It is not a tokenizer result and may differ substantially for Chinese, code, and structured/tool content.",
+    "scope": "Measures the system/developer messages and tool definitions present in the first prompted request from this temporary workspace cwd. User conversation/context overhead is reported separately. User profile configuration, cwd, the DSH install path, the web port, installed skills/tools, and DSH versions can change the payload."
+  },
+  "capturedAt": "2026-11-04T20:35:02.218Z",
+  "dsh": "0.2.1-rc.5",
+  "bridgeVersion": "0.4.0",
+  "contractVersion": 1,
+  "cleanup": {
+    "archivedSessions": 4,
+    "removedMeasurementWorkspaces": 4,
+    "measurementWorkspacesRemaining": 0,
+    "verified": true
+  },
+  "requestCount": 8,
+  "requests": [
+    {
+      "model": "context-minimal",
+      "mainPreset": "minimal",
+      "messageCount": 3,
+      "system": {
+        "characters": 46,
+        "utf8Bytes": 46,
+        "approxTokens": 12,
+        "sha256": "5fab6e32f283d71510531ce850df2690b8fb77437d36bfabbe8c4ac862f19df9"
+      },
+      "toolDefinitions": {
+        "count": 3,
+        "characters": 1662,
+        "utf8Bytes": 1662,
+        "approxTokens": 416,
+        "sha256": "c246d9131b5fe6450084fc1da7bfa78c914df3313b38b8f880501d0a0dfc68a2"
+      },
+      "user": {
+        "characters": 264,
+        "utf8Bytes": 264,
+        "approxTokens": 66
+      },
+      "kind": "main"
+    },
+    {
+      "model": "context-minimal",
+      "messageCount": 2,
+      "system": {
+        "characters": 481,
+        "utf8Bytes": 481,
+        "approxTokens": 121,
+        "sha256": "c7c06ab4dd220c8046e470d731ae6b3b63f24aff1f890a75fb1b092aa4952842"
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "user": {
+        "characters": 124,
+        "utf8Bytes": 124,
+        "approxTokens": 31
+      },
+      "kind": "auxiliary"
+    },
+    {
+      "model": "context-standard",
+      "mainPreset": "standard",
+      "messageCount": 4,
+      "system": {
+        "characters": 5610,
+        "utf8Bytes": 5630,
+        "approxTokens": 1403,
+        "sha256": "b3e6e1c79ca5df071f4b877c75c9fd0f1313c088948e7081549834e0510d20a1"
+      },
+      "toolDefinitions": {
+        "count": 31,
+        "characters": 28550,
+        "utf8Bytes": 28592,
+        "approxTokens": 7138,
+        "sha256": "9a95bbec81e7d8ffa2e6181df5469a213ff296b0a3acc482a6715e348355bbc5"
+      },
+      "user": {
+        "characters": 1247,
+        "utf8Bytes": 1247,
+        "approxTokens": 312
+      },
+      "kind": "main"
+    },
+    {
+      "model": "context-standard",
+      "messageCount": 2,
+      "system": {
+        "characters": 481,
+        "utf8Bytes": 481,
+        "approxTokens": 121,
+        "sha256": "c7c06ab4dd220c8046e470d731ae6b3b63f24aff1f890a75fb1b092aa4952842"
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "user": {
+        "characters": 124,
+        "utf8Bytes": 124,
+        "approxTokens": 31
+      },
+      "kind": "auxiliary"
+    },
+    {
+      "model": "context-bridge-isolated",
+      "mainPreset": "bridge-isolated",
+      "messageCount": 1,
+      "system": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "user": {
+        "characters": 36,
+        "utf8Bytes": 36,
+        "approxTokens": 9
+      },
+      "kind": "main"
+    },
+    {
+      "model": "context-bridge-isolated",
+      "messageCount": 2,
+      "system": {
+        "characters": 481,
+        "utf8Bytes": 481,
+        "approxTokens": 121,
+        "sha256": "c7c06ab4dd220c8046e470d731ae6b3b63f24aff1f890a75fb1b092aa4952842"
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "user": {
+        "characters": 124,
+        "utf8Bytes": 124,
+        "approxTokens": 31
+      },
+      "kind": "auxiliary"
+    },
+    {
+      "model": "context-bridge-deliver",
+      "mainPreset": "bridge-deliver",
+      "messageCount": 1,
+      "system": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "toolDefinitions": {
+        "count": 1,
+        "characters": 789,
+        "utf8Bytes": 789,
+        "approxTokens": 198,
+        "sha256": "f33e04eb6cfe6f8d18439ce816a766148f700faeb243561fab554d04006b4a66"
+      },
+      "user": {
+        "characters": 36,
+        "utf8Bytes": 36,
+        "approxTokens": 9
+      },
+      "kind": "main"
+    },
+    {
+      "model": "context-bridge-deliver",
+      "messageCount": 2,
+      "system": {
+        "characters": 481,
+        "utf8Bytes": 481,
+        "approxTokens": 121,
+        "sha256": "c7c06ab4dd220c8046e470d731ae6b3b63f24aff1f890a75fb1b092aa4952842"
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "user": {
+        "characters": 124,
+        "utf8Bytes": 124,
+        "approxTokens": 31
+      },
+      "kind": "auxiliary"
+    }
+  ],
+  "results": [
+    {
+      "preset": "minimal",
+      "model": "context-minimal",
+      "system": {
+        "characters": 46,
+        "utf8Bytes": 46,
+        "approxTokens": 12
+      },
+      "toolDefinitions": {
+        "count": 3,
+        "names": [
+          "bash",
+          "read_image",
+          "working_directory"
+        ],
+        "characters": 1662,
+        "utf8Bytes": 1662,
+        "approxTokens": 416
+      },
+      "userOverhead": {
+        "characters": 227,
+        "utf8Bytes": 227,
+        "approxTokens": 57
+      },
+      "outboundMessageCount": 3,
+      "systemMessageCount": 1
+    },
+    {
+      "preset": "standard",
+      "model": "context-standard",
+      "system": {
+        "characters": 5610,
+        "utf8Bytes": 5630,
+        "approxTokens": 1403
+      },
+      "toolDefinitions": {
+        "count": 31,
+        "names": [
+          "ask_user_question",
+          "bash",
+          "create_goal",
+          "edit",
+          "exit_plan_mode",
+          "get_goal",
+          "glob",
+          "grep",
+          "interrupt_agent",
+          "job_kill",
+          "job_list",
+          "job_output",
+          "list_agents",
+          "present",
+          "read",
+          "read_image",
+          "schedule_create",
+          "schedule_delete",
+          "schedule_list",
+          "schedule_update",
+          "send_message",
+          "skill",
+          "subagent",
+          "subagent_fork",
+          "todo_write",
+          "update_goal",
+          "web_fetch",
+          "web_search",
+          "workflow",
+          "working_directory",
+          "write"
+        ],
+        "characters": 28550,
+        "utf8Bytes": 28592,
+        "approxTokens": 7138
+      },
+      "userOverhead": {
+        "characters": 1210,
+        "utf8Bytes": 1210,
+        "approxTokens": 303
+      },
+      "outboundMessageCount": 4,
+      "systemMessageCount": 1
+    },
+    {
+      "preset": "bridge-isolated",
+      "model": "context-bridge-isolated",
+      "system": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "names": [],
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0
+      },
+      "userOverhead": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0
+      },
+      "outboundMessageCount": 1,
+      "systemMessageCount": 0
+    },
+    {
+      "preset": "bridge-deliver",
+      "model": "context-bridge-deliver",
+      "system": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0
+      },
+      "toolDefinitions": {
+        "count": 1,
+        "names": [
+          "deliver"
+        ],
+        "characters": 789,
+        "utf8Bytes": 789,
+        "approxTokens": 198
+      },
+      "userOverhead": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0
+      },
+      "outboundMessageCount": 1,
+      "systemMessageCount": 0
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "dsh-bridge-repo",
+  "private": true,
+  "type": "module",
+  "description": "Runs every package's tests with one command; Node expands the quoted globs, so it behaves the same in sh and cmd.exe.",
+  "scripts": {
+    "test": "node --test \"cli/test/*.test.js\" \"plugin/test/*.test.js\" \"client-link/test/*.test.js\" \"presets/*/test/*.test.js\""
+  },
+  "engines": { "node": ">=22.15" }
+}

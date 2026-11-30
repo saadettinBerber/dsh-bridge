@@ -1,0 +1,9 @@
+# dsh bundle patch: mounts the bridge route into the profile that lists this bundle.
+# Inserted after the profile's bundles, so `webServer` and the session services
+# (`sessionController`, `workspaceController`, ...) are already composed.
+- insert:
+    - id: dsh-bridge
+      name: 'dsh-bridge'
+      config:
+        pathPrefix: /bridge
+        maxPollMs: 240000

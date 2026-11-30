@@ -1,0 +1,230 @@
+{
+  "method": {
+    "source": "Outbound OpenAI-compatible JSON requests captured from pinned DSH 0.2.0-rc.2 running this checkout’s bridge plugin.",
+    "isolation": "Loopback fake provider; temporary HOME and DSH_HOME; temporary workspace/profile; no configured real credentials read; no GPU or model inference. HOME has no user profile/default-model settings, and each preset uses an explicit per-session fake model.",
+    "tokenEstimate": "Approximate only: ceil(Unicode code-point count / 4), a coarse English-oriented heuristic. It is not a tokenizer result and may differ substantially for Chinese, code, and structured/tool content.",
+    "scope": "Measures the system/developer messages and tool definitions present in the first prompted request from this temporary workspace cwd. User conversation/context overhead is reported separately. User profile configuration, cwd, installed skills/tools, and DSH versions can change the payload."
+  },
+  "capturedAt": "2026-10-20T19:46:05.056Z",
+  "dsh": "0.2.0-rc.2",
+  "bridgeVersion": "0.3.1",
+  "contractVersion": 1,
+  "cleanup": {
+    "archivedSessions": 3,
+    "removedMeasurementWorkspaces": 3,
+    "measurementWorkspacesRemaining": 0,
+    "verified": true
+  },
+  "requestCount": 6,
+  "requests": [
+    {
+      "model": "context-minimal",
+      "mainPreset": "minimal",
+      "messageCount": 2,
+      "system": {
+        "characters": 46,
+        "utf8Bytes": 46,
+        "approxTokens": 12,
+        "sha256": "5fab6e32f283d71510531ce850df2690b8fb77437d36bfabbe8c4ac862f19df9"
+      },
+      "toolDefinitions": {
+        "count": 1,
+        "characters": 849,
+        "utf8Bytes": 849,
+        "approxTokens": 213,
+        "sha256": "f5e40d2896576b1d84f3e47fc86cf04dc12b2625055145097b2ebcf17ba6048d"
+      },
+      "user": {
+        "characters": 36,
+        "utf8Bytes": 36,
+        "approxTokens": 9
+      },
+      "kind": "main"
+    },
+    {
+      "model": "context-minimal",
+      "messageCount": 2,
+      "system": {
+        "characters": 363,
+        "utf8Bytes": 363,
+        "approxTokens": 91,
+        "sha256": "de4cfa68c67eaf8ec6c9025f2c46b866a4a9af9651660d09da6fbce780cf37eb"
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "user": {
+        "characters": 124,
+        "utf8Bytes": 124,
+        "approxTokens": 31
+      },
+      "kind": "auxiliary"
+    },
+    {
+      "model": "context-standard",
+      "mainPreset": "standard",
+      "messageCount": 3,
+      "system": {
+        "characters": 5856,
+        "utf8Bytes": 5876,
+        "approxTokens": 1464,
+        "sha256": "2f321e4dc841436904c4e1cfaf064113d1d6233dab9723f87b3e82263e04922c"
+      },
+      "toolDefinitions": {
+        "count": 26,
+        "characters": 21417,
+        "utf8Bytes": 21459,
+        "approxTokens": 5355,
+        "sha256": "4c84dbbf2cf6802bf704be71792628ea1b0cce09508d9f82143880e5e504a319"
+      },
+      "user": {
+        "characters": 590,
+        "utf8Bytes": 590,
+        "approxTokens": 148
+      },
+      "kind": "main"
+    },
+    {
+      "model": "context-standard",
+      "messageCount": 2,
+      "system": {
+        "characters": 363,
+        "utf8Bytes": 363,
+        "approxTokens": 91,
+        "sha256": "de4cfa68c67eaf8ec6c9025f2c46b866a4a9af9651660d09da6fbce780cf37eb"
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "user": {
+        "characters": 124,
+        "utf8Bytes": 124,
+        "approxTokens": 31
+      },
+      "kind": "auxiliary"
+    },
+    {
+      "model": "context-bridge-isolated",
+      "mainPreset": "bridge-isolated",
+      "messageCount": 1,
+      "system": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "user": {
+        "characters": 36,
+        "utf8Bytes": 36,
+        "approxTokens": 9
+      },
+      "kind": "main"
+    },
+    {
+      "model": "context-bridge-isolated",
+      "messageCount": 2,
+      "system": {
+        "characters": 363,
+        "utf8Bytes": 363,
+        "approxTokens": 91,
+        "sha256": "de4cfa68c67eaf8ec6c9025f2c46b866a4a9af9651660d09da6fbce780cf37eb"
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "user": {
+        "characters": 124,
+        "utf8Bytes": 124,
+        "approxTokens": 31
+      },
+      "kind": "auxiliary"
+    }
+  ],
+  "results": [
+    {
+      "preset": "minimal",
+      "model": "context-minimal",
+      "system": {
+        "characters": 46,
+        "utf8Bytes": 46,
+        "approxTokens": 12
+      },
+      "toolDefinitions": {
+        "count": 1,
+        "characters": 849,
+        "utf8Bytes": 849,
+        "approxTokens": 213
+      },
+      "userOverhead": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0
+      },
+      "outboundMessageCount": 2,
+      "systemMessageCount": 1
+    },
+    {
+      "preset": "standard",
+      "model": "context-standard",
+      "system": {
+        "characters": 5856,
+        "utf8Bytes": 5876,
+        "approxTokens": 1464
+      },
+      "toolDefinitions": {
+        "count": 26,
+        "characters": 21417,
+        "utf8Bytes": 21459,
+        "approxTokens": 5355
+      },
+      "userOverhead": {
+        "characters": 553,
+        "utf8Bytes": 553,
+        "approxTokens": 139
+      },
+      "outboundMessageCount": 3,
+      "systemMessageCount": 1
+    },
+    {
+      "preset": "bridge-isolated",
+      "model": "context-bridge-isolated",
+      "system": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0
+      },
+      "toolDefinitions": {
+        "count": 0,
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0
+      },
+      "userOverhead": {
+        "characters": 0,
+        "utf8Bytes": 0,
+        "approxTokens": 0
+      },
+      "outboundMessageCount": 1,
+      "systemMessageCount": 0
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+# Additive opt-in preset: blank system prompt, no runtime context, and the deliver tool as the only preset tool.
+- insert:
+    - id: preset-bridge-deliver
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: bridge-deliver
+        name: Bridge deliver
+        description: Empty system prompt and no runtime context; the agent hands its answer over with the deliver tool.
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: ''
+              suffix: ''
+              complete: true
+              includeRuntimeContext: false
+          - id: deliver
+            name: '@dsh-bridge/bridge-deliver-preset'
