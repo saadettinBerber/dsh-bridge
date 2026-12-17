@@ -11,12 +11,13 @@ export function runtime({ withPermissions = false } = {}) {
   const agents = new Map()
   const workspaces = []
   const archived = new Set()
-  const listeners = new Set()
+  const listenersByEvent = new Map()
+  const disposers = new Set()
   const defaultSelection = { provider: 'original', model: 'default-model' }
   const state = {
     sessions, workspaces, archived, defaultSelection,
     saves: 0, workspaceCreates: 0, promptDelay: 5, failure: undefined, flushes: 0, assistantMessages: undefined,
-    permissionCalls: [], approvalPolicies: [],
+    permissionCalls: [], approvalPolicies: [], browserApproval: undefined,
   }
   const optionalServices = new Map()
   if (withPermissions) {
@@ -52,7 +53,7 @@ export function runtime({ withPermissions = false } = {}) {
           id, get seq() { return events.length - 1 }, snapshotEvents: (from = 0) => events.slice(from),
           append(type, data) {
             events.push({ seq: events.length, time: 0, type, data })
-            for (const listener of listeners) listener(session)
+            for (const listener of [...(listenersByEvent.get('session/event') ?? [])]) listener(session)
           },
         }
         sessions.set(id, session)
@@ -110,8 +111,41 @@ export function runtime({ withPermissions = false } = {}) {
     sessions: { get: (id) => sessions.get(id), flush: async () => { state.flushes++ } },
     commands: { find: () => undefined },
     get: (name) => optionalServices.get(name),
-    on: (name, listener) => { listeners.add(listener); return () => listeners.delete(listener) },
-    effect: (execute) => { const dispose = execute(); return async () => dispose() },
+    on: (name, listener, options) => {
+      if (!listenersByEvent.has(name)) listenersByEvent.set(name, [])
+      const list = listenersByEvent.get(name)
+      if (options?.prepend === true) list.unshift(listener)
+      else list.push(listener)
+      return () => {
+        const index = list.indexOf(listener)
+        if (index !== -1) list.splice(index, 1)
+      }
+    },
+    effect: (execute) => {
+      const dispose = execute()
+      disposers.add(dispose)
+      return async () => { if (disposers.delete(dispose)) dispose() }
+    },
+  }
+  function requestApproval(sessionId, req = {}) {
+    const agent = agents.get(sessionId)
+    if (!agent) throw new Error(`unknown session ${sessionId}`)
+    const fullReq = { toolName: 'bash', ...req, agent }
+    const chain = [...(listenersByEvent.get('approval/request') ?? [])]
+    const dispatch = (index) => {
+      if (index >= chain.length) {
+        return state.browserApproval ? Promise.resolve(state.browserApproval(fullReq)) : Promise.resolve('unavailable')
+      }
+      const listener = chain[index]
+      return Promise.resolve(listener(fullReq, () => dispatch(index + 1)))
+    }
+    return dispatch(0)
+  }
+  function finishTurn(sessionId, reason = { kind: 'completed' }) {
+    const agent = agents.get(sessionId)
+    if (!agent) throw new Error(`unknown session ${sessionId}`)
+    clearTimeout(agent.timer)
+    finish(agent, reason)
   }
   function finish(agent, reason) {
     const messages = state.assistantMessages ?? [{ text: agent.selection.current.model }]
@@ -128,5 +162,12 @@ export function runtime({ withPermissions = false } = {}) {
     agent.status = 'idle'
     agent.session.append('turn/end', { turn: 1, reason })
   }
-  return { ctx, state }
+  return {
+    ctx,
+    state,
+    requestApproval,
+    finishTurn,
+    unload: () => { for (const dispose of [...disposers]) { disposers.delete(dispose); dispose() } },
+    liveEffects: () => disposers.size,
+  }
 }

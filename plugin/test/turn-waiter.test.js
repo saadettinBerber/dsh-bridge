@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { awaitEventsAfter } from '../src/turn-waiter.js'
+import { createApprovalBroker } from '../src/approval-broker.js'
+import { awaitEventsAfter, awaitTurnEndAfter } from '../src/turn-waiter.js'
+import { runtime } from './helpers/runtime.js'
 
 const MINUTE_MS = 60_000
 
@@ -33,3 +35,62 @@ function quietPluginContext() {
   }
   return { ctx, unload: () => { for (const dispose of [...disposers]) { disposers.delete(dispose); dispose() } }, liveEffects: () => disposers.size }
 }
+
+test('awaitTurnEndAfter returns waiting_approval early with pendingApprovals and live issues, and cleans up effects', async () => {
+  const { ctx, requestApproval, liveEffects } = runtime()
+  const approvals = createApprovalBroker(ctx)
+  const { sessionId } = await ctx.sessionController.create({})
+  const session = ctx.sessions.get(sessionId)
+  session.append('turn/start', { turn: 1 })
+  session.append('user/message', { source: { rpcId: 'rpc-1' }, content: [] })
+  const afterSeq = session.seq
+  session.append('tool/call', { callId: 'c1', name: 'read', arguments: JSON.stringify({ path: 'secret.txt' }) })
+  session.append('tool/result', { turn: 1, callId: 'c1', message: { isError: true, content: [{ type: 'text', text: 'permission denied' }] } })
+
+  setTimeout(() => {
+    session.append('approval/asked', { id: 'ask-1', toolName: 'bash', callId: 'c2', reason: 'run shell' })
+    void requestApproval(sessionId, { toolName: 'bash', callId: 'c2', reason: 'run shell' })
+  }, 5)
+
+  const started = Date.now()
+  const outcome = await awaitTurnEndAfter(ctx, { sessionId, rpcId: 'rpc-1', afterSeq, deadline: started + MINUTE_MS, approvals })
+  assert.ok(Date.now() - started < MINUTE_MS)
+  assert.equal(outcome.status, 'waiting_approval')
+  assert.equal(outcome.sessionId, sessionId)
+  assert.equal(outcome.rpcId, 'rpc-1')
+  assert.equal(outcome.afterSeq, afterSeq)
+  assert.equal(outcome.pendingApprovals.length, 1)
+  assert.equal(outcome.pendingApprovals[0].requestId, 'ask-1')
+  assert.equal(outcome.issues.length, 1)
+  assert.equal(outcome.issues[0].kind, 'tool_error')
+  assert.equal(outcome.issues[0].target, 'secret.txt')
+  assert.equal(liveEffects(), 1) // only the approval broker effect remains
+  approvals.dispose()
+})
+
+test('awaitTurnEndAfter prioritizes done over pending approval and includes live issues on running', async () => {
+  const { ctx, requestApproval } = runtime()
+  const approvals = createApprovalBroker(ctx)
+  const { sessionId } = await ctx.sessionController.create({})
+  const session = ctx.sessions.get(sessionId)
+  session.append('turn/start', { turn: 1 })
+  session.append('user/message', { source: { rpcId: 'rpc-2' }, content: [] })
+  const afterSeq = session.seq
+  session.append('tool/call', { callId: 'c1', name: 'bash', arguments: '{"command":"cat x"}' })
+  session.append('tool/result', { turn: 1, callId: 'c1', message: { isError: true, content: [{ type: 'text', text: 'failed' }] } })
+
+  const running = await awaitTurnEndAfter(ctx, { sessionId, rpcId: 'rpc-2', afterSeq, deadline: Date.now() + 5, approvals })
+  assert.equal(running.status, 'running')
+  assert.equal(running.issues.length, 1)
+  assert.equal(running.issues[0].toolName, 'bash')
+
+  const pendingReq = requestApproval(sessionId, { toolName: 'bash', callId: 'c2' })
+  session.append('assistant/message', { turn: 1, message: { content: [{ type: 'text', text: 'finished anyway' }] } })
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  const done = await awaitTurnEndAfter(ctx, { sessionId, rpcId: 'rpc-2', afterSeq, deadline: Date.now() + MINUTE_MS, approvals })
+  assert.equal(done.status, 'done')
+  assert.equal(done.answer, 'finished anyway')
+  assert.equal(done.issues.length, 1)
+  approvals.dispose()
+  await pendingReq
+})

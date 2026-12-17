@@ -12,7 +12,7 @@ import { BUILT_AGAINST_DSH } from '../src/version-check.js'
 import { runtime } from './helpers/runtime.js'
 
 function setup({ compatible = true, maxPollMs = 50 } = {}) {
-  const { ctx, state } = runtime()
+  const { ctx, state, requestApproval, finishTurn } = runtime()
   const handlers = createHandlers(ctx, { maxPollMs })
   const installed = compatible ? BUILT_AGAINST_DSH : 'other'
   const versionReport = { builtAgainst: BUILT_AGAINST_DSH, installed, compatible }
@@ -24,7 +24,7 @@ function setup({ compatible = true, maxPollMs = 50 } = {}) {
     await bridge.route.handler(request, { writeHead: (status) => { result.status = status }, end: (value) => { result.body = JSON.parse(value) } })
     return result
   }
-  return { ctx, state, handlers, bridge, call }
+  return { ctx, state, handlers, bridge, call, requestApproval, finishTurn }
 }
 
 test('health exposes the same version fields while ready and while incompatible', async () => {
@@ -224,4 +224,66 @@ test('workspace creation and deletion recognize canonical paths and older symlin
   assert.equal(state.workspaceCreates, 0)
   assert.equal((await call('workspace/delete', { path: actual })).status, 200)
   assert.equal(state.workspaces.length, 0)
+})
+
+test('session/send returns waiting_approval with issues; session/approvals and session/approval/decide resume to done', async () => {
+  const { ctx, state, call, requestApproval, finishTurn } = setup({ maxPollMs: 500 })
+  state.promptDelay = null
+  const { sessionId } = (await call('session/create')).body
+  const session = ctx.sessions.get(sessionId)
+
+  let approvalPromise
+  const unlisten = ctx.on('session/event', () => {
+    const events = session.snapshotEvents()
+    if (events.some((e) => e.type === 'user/message') && !approvalPromise) {
+      session.append('tool/call', { callId: 'c1', name: 'read', arguments: '{"path":"protected.env"}' })
+      session.append('tool/result', { turn: 1, callId: 'c1', message: { isError: true, content: [{ type: 'text', text: 'EACCES' }] } })
+      session.append('approval/asked', { id: 'ask-route-1', toolName: 'bash', callId: 'c2', reason: 'needs shell' })
+      approvalPromise = requestApproval(sessionId, { toolName: 'bash', callId: 'c2', reason: 'needs shell' })
+    }
+  })
+
+  const sent = await call('session/send', { sessionId, text: 'deploy', waitMs: 500 })
+  unlisten()
+  assert.equal(sent.status, 200)
+  assert.equal(sent.body.status, 'waiting_approval')
+  assert.equal(sent.body.pendingApprovals.length, 1)
+  assert.equal(sent.body.pendingApprovals[0].requestId, 'ask-route-1')
+  assert.equal(sent.body.issues.length, 1)
+  assert.equal(sent.body.issues[0].kind, 'tool_error')
+
+  const statusRes = await call('session/status', { sessionId })
+  assert.equal(statusRes.status, 200)
+  assert.equal(statusRes.body.pendingApprovals.length, 1)
+
+  const listRes = await call('session/approvals', { sessionId })
+  assert.equal(listRes.status, 200)
+  assert.equal(listRes.body.sessionId, sessionId)
+  assert.equal(listRes.body.items.length, 1)
+  assert.equal(listRes.body.items[0].requestId, 'ask-route-1')
+
+  const decided = await call('session/approval/decide', { sessionId, requestId: 'ask-route-1', decision: 'allowed-once' })
+  assert.equal(decided.status, 200)
+  assert.deepEqual(decided.body, { sessionId, requestId: 'ask-route-1', outcome: 'allowed-once' })
+  assert.equal(await approvalPromise, 'allowed-once')
+  session.append('approval/decided', { id: 'ask-route-1', outcome: 'allowed-once' })
+
+  const waitPromise = call('session/wait', { sessionId, rpcId: sent.body.rpcId, waitMs: 500 })
+  setTimeout(() => finishTurn(sessionId), 5)
+  const done = await waitPromise
+  assert.equal(done.status, 200)
+  assert.equal(done.body.status, 'done')
+  assert.equal(done.body.issues.length, 1)
+  assert.equal(done.body.issues[0].toolName, 'read')
+})
+
+test('session/approval/decide validates requestId, decision, and session existence', async () => {
+  const { call } = setup()
+  const { sessionId } = (await call('session/create')).body
+
+  assert.equal((await call('session/approval/decide', { sessionId, decision: 'allow', requestId: '' })).status, 400)
+  assert.equal((await call('session/approval/decide', { sessionId, decision: 'always' })).status, 400)
+  assert.equal((await call('session/approval/decide', { sessionId })).status, 400)
+  assert.equal((await call('session/approval/decide', { sessionId: 'missing', decision: 'allow' })).status, 404)
+  assert.equal((await call('session/approvals', { sessionId: 'missing' })).status, 404)
 })

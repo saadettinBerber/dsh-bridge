@@ -175,3 +175,174 @@ test('CLI forwards --permission on new and send and handles permission query/set
   assert.match(helpText, /dshctl permission <id> \[preset\]/)
   assert.match(helpText, /--permission <preset>/)
 })
+
+test('CLI exits 4 on waiting_approval and renders pending approvals and [issues] on outcomes', async (t) => {
+  const issues = [
+    { kind: 'tool_error', seq: 2, toolName: 'read', target: 'secret.txt', code: 'EACCES', message: 'sandbox denied' },
+    { kind: 'approval', seq: 4, requestId: 'req-0', toolName: 'write', outcome: 'rejected', reason: 'no writes' },
+  ]
+  const server = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks))
+    if (request.url === '/bridge/session/send' && body.text === 'wait-approval') {
+      return response.end(JSON.stringify({
+        status: 'waiting_approval',
+        sessionId: 's-1',
+        rpcId: 'rpc-1',
+        afterSeq: 1,
+        pendingApprovals: [{ requestId: 'req-1', toolName: 'bash', reason: 'run tests' }],
+        issues,
+      }))
+    }
+    if (request.url === '/bridge/session/send' && body.text === 'done-with-issues') {
+      return response.end(JSON.stringify({
+        status: 'done',
+        sessionId: 's-1',
+        turn: 1,
+        reason: { kind: 'completed' },
+        answer: 'finished with warnings',
+        fromSeq: 1,
+        endSeq: 6,
+        issues,
+      }))
+    }
+    if (request.url === '/bridge/session/wait') {
+      return response.end(JSON.stringify({
+        status: 'running',
+        sessionId: 's-1',
+        rpcId: 'rpc-1',
+        afterSeq: 1,
+        issues: [issues[0]],
+      }))
+    }
+    response.end(JSON.stringify({}))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const env = { ...process.env, DSH_BRIDGE_URL: `http://127.0.0.1:${server.address().port}`, DSH_BRIDGE_TOKEN: 'test-only' }
+  const cli = fileURLToPath(new URL('../dshctl.js', import.meta.url))
+
+  await assert.rejects(
+    exec(process.execPath, [cli, 'send', 's-1', 'wait-approval'], { env }),
+    (err) => {
+      assert.equal(err.code, 4)
+      assert.match(err.stdout, /\[waiting_approval\] session s-1/)
+      assert.match(err.stdout, /req-1\s+bash — run tests/)
+      assert.match(err.stdout, /approve: dshctl approve s-1 req-1/)
+      assert.match(err.stdout, /reject: dshctl reject s-1 req-1/)
+      assert.match(err.stdout, /resume: dshctl wait s-1 --rpc rpc-1/)
+      assert.match(err.stdout, /\[issues\]/)
+      assert.match(err.stdout, /read \(secret\.txt\) \[EACCES\]: sandbox denied/)
+      assert.match(err.stdout, /approval write -> rejected: no writes/)
+      return true
+    },
+  )
+
+  const doneOut = (await exec(process.execPath, [cli, 'send', 's-1', 'done-with-issues'], { env })).stdout
+  assert.match(doneOut, /finished with warnings/)
+  assert.match(doneOut, /\[issues\]/)
+  assert.match(doneOut, /read \(secret\.txt\) \[EACCES\]: sandbox denied/)
+
+  await assert.rejects(
+    exec(process.execPath, [cli, 'wait', 's-1', '--rpc', 'rpc-1'], { env }),
+    (err) => err.code === 3 && /\[issues\]/.test(err.stdout) && /sandbox denied/.test(err.stdout),
+  )
+})
+
+test('CLI supports approvals, approve [--wait], reject [--wait], status and transcript rendering', async (t) => {
+  const requests = []
+  let pendingItems = [{ requestId: 'req-1', toolName: 'bash', reason: 'run tests' }]
+  const server = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks))
+    requests.push({ path: request.url, body })
+    if (request.url === '/bridge/session/approvals') {
+      return response.end(JSON.stringify({ sessionId: body.sessionId, items: pendingItems }))
+    }
+    if (request.url === '/bridge/session/approval/decide') {
+      return response.end(JSON.stringify({
+        sessionId: body.sessionId,
+        requestId: body.requestId ?? 'req-auto',
+        outcome: body.decision,
+      }))
+    }
+    if (request.url === '/bridge/session/wait') {
+      return response.end(JSON.stringify({
+        status: 'done',
+        sessionId: body.sessionId,
+        turn: 1,
+        reason: { kind: 'completed' },
+        answer: 'resumed ok',
+        fromSeq: 1,
+        endSeq: 4,
+      }))
+    }
+    if (request.url === '/bridge/session/status') {
+      return response.end(JSON.stringify({
+        sessionId: body.sessionId,
+        live: true,
+        running: true,
+        seq: 4,
+        lastTurn: 1,
+        pendingApprovals: [{ requestId: 'req-1', toolName: 'bash' }],
+      }))
+    }
+    if (request.url === '/bridge/session/read') {
+      return response.end(JSON.stringify({
+        sessionId: body.sessionId,
+        hasMore: false,
+        title: 'Test',
+        items: [
+          { seq: 1, time: 0, role: 'tool_result', turn: 1, toolName: 'bash', isError: true, text: 'denied' },
+          { seq: 2, time: 0, role: 'approval', phase: 'asked', requestId: 'req-1', toolName: 'bash', reason: 'run' },
+          { seq: 3, time: 0, role: 'approval', phase: 'decided', requestId: 'req-1', outcome: 'allowed-once' },
+        ],
+      }))
+    }
+    response.end(JSON.stringify({}))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const env = { ...process.env, DSH_BRIDGE_URL: `http://127.0.0.1:${server.address().port}`, DSH_BRIDGE_TOKEN: 'test-only' }
+  const cli = fileURLToPath(new URL('../dshctl.js', import.meta.url))
+
+  const listed = (await exec(process.execPath, [cli, 'approvals', 's-1'], { env })).stdout
+  assert.match(listed, /req-1\s+bash — run tests/)
+  pendingItems = []
+  const empty = (await exec(process.execPath, [cli, 'approvals', 's-1'], { env })).stdout
+  assert.match(empty, /no pending approvals/)
+
+  const approved = (await exec(process.execPath, [cli, 'approve', 's-1', 'req-1'], { env })).stdout
+  assert.match(approved, /s-1: allowed-once \(req-1\)/)
+  const rejected = (await exec(process.execPath, [cli, 'reject', 's-1'], { env })).stdout
+  assert.match(rejected, /s-1: rejected \(req-auto\)/)
+
+  const waitedText = (await exec(process.execPath, [cli, 'approve', 's-1', 'req-1', '--wait', '--timeout', '60'], { env })).stdout
+  assert.match(waitedText, /s-1: allowed-once \(req-1\)/)
+  assert.match(waitedText, /resumed ok/)
+
+  const waitedJson = JSON.parse((await exec(process.execPath, [cli, 'reject', 's-1', 'req-1', '--wait', '--json'], { env })).stdout)
+  assert.equal(waitedJson.status, 'done')
+  assert.equal(waitedJson.answer, 'resumed ok')
+
+  const statusText = (await exec(process.execPath, [cli, 'status', 's-1'], { env })).stdout
+  assert.match(statusText, /waiting_approval=1/)
+
+  const readText = (await exec(process.execPath, [cli, 'read', 's-1'], { env })).stdout
+  assert.match(readText, /bash ERROR denied/)
+  assert.match(readText, /\[approval asked #2\] req-1 bash — run/)
+  assert.match(readText, /\[approval decided #3\] req-1 -> allowed-once/)
+
+  assert.deepEqual(requests[2], { path: '/bridge/session/approval/decide', body: { sessionId: 's-1', requestId: 'req-1', decision: 'allowed-once' } })
+  assert.deepEqual(requests[3], { path: '/bridge/session/approval/decide', body: { sessionId: 's-1', decision: 'rejected' } })
+  assert.deepEqual(requests[4], { path: '/bridge/session/approval/decide', body: { sessionId: 's-1', requestId: 'req-1', decision: 'allowed-once' } })
+  assert.equal(requests[5].path, '/bridge/session/wait')
+
+  const { stdout: helpText } = await exec(process.execPath, [cli, '--help'])
+  assert.match(helpText, /dshctl approvals <id>/)
+  assert.match(helpText, /dshctl approve <id>/)
+  assert.match(helpText, /dshctl reject <id>/)
+  assert.match(helpText, /4 waiting for approval/)
+})
