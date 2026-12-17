@@ -42,13 +42,29 @@ export function printKnowledgeSources({ installed, sources }) {
   for (const source of sources) console.log(`${source.name}  ${source.technology}`)
 }
 
-export function printPurge({ dryRun, plan, deleted, server }) {
-  if (plan.length === 0) return console.log('nothing to purge: no matching archived session')
+export function printPurge({ dryRun, plan, workspacesToRemove = [], deleted = [], removedWorkspaceIds, server }) {
+  if (plan.length === 0 && workspacesToRemove.length === 0) return console.log('nothing to purge: no matching archived session')
+  if (plan.length > 0) printPurgedSessions(dryRun, plan)
+  const workspaces = dryRun ? workspacesToRemove : resolveRemovedWorkspaces(workspacesToRemove, removedWorkspaceIds)
+  if (workspaces.length > 0) printPurgedWorkspaces(dryRun, workspaces)
+  if (dryRun) return console.log('add --yes to delete them; dsh web restarts once to do it')
+  console.log(`${deleted.length} log director${deleted.length === 1 ? 'y' : 'ies'} deleted; dsh web is back as pid ${server.pid}`)
+}
+
+function printPurgedSessions(dryRun, plan) {
   const subagents = plan.reduce((count, entry) => count + entry.subagents.length, 0)
   console.log(`${dryRun ? 'would purge permanently' : 'purged permanently'}: ${plan.length} archived session${plan.length === 1 ? '' : 's'}, ${subagents} subagent session${subagents === 1 ? '' : 's'}`)
   for (const { root, subagents: children } of plan) console.log(`  ${root.sessionId}  ${root.updatedAt.slice(0, 10)}  ${root.title ?? '(untitled)'}${children.length > 0 ? `  (+${children.length} subagent)` : ''}`)
-  if (dryRun) return console.log('add --yes to delete them; dsh web restarts once to do it')
-  console.log(`${deleted.length} log director${deleted.length === 1 ? 'y' : 'ies'} deleted; dsh web is back as pid ${server.pid}`)
+}
+
+function printPurgedWorkspaces(dryRun, workspaces) {
+  console.log(`${dryRun ? 'would unregister' : 'unregistered'} ${workspaces.length} workspace${workspaces.length === 1 ? '' : 's'} (directories on disk are kept):`)
+  for (const workspace of workspaces) console.log(`  ${workspace.workspaceId}${workspace.path ? `  ${workspace.path}` : ''}`)
+}
+
+function resolveRemovedWorkspaces(workspacesToRemove, removedWorkspaceIds) {
+  if (removedWorkspaceIds === undefined) return workspacesToRemove
+  return removedWorkspaceIds.map((id) => workspacesToRemove.find((ws) => ws.workspaceId === id) ?? { workspaceId: id, path: '' })
 }
 
 export function printPrunedWorkspaces({ dryRun, workspaces }) {

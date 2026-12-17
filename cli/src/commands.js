@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { integerOption } from './args.js'
 import { createClient, DEFAULT_BASE_URL } from './client.js'
-import { planPurge, purgePlan, requireNoRunningTurns } from './purge.js'
+import { planEmptyWorkspaces, planPurge, planWorkspacePurge, purgePlan, requireNoRunningTurns, sessionIdsOf } from './purge.js'
 import { describeServer, locateServer, restartServer, startServer, stopServer } from './server.js'
 import { printCommands, printJson, printKnowledgeSources, printModels, printOutcome, printPresets, printPrunedWorkspaces, printPurge, printServer, printSessions, printStatus, printTranscript, printWorkspaces } from './render.js'
 
@@ -40,6 +40,7 @@ const COMMANDS = {
   archive: async ({ client, positionals, options }) => emit(await client.call('session/archive', { sessionId: requireId(positionals), stop: options.stop === true, removeWorkspace: options['remove-workspace'] === true }), printJson),
   unarchive: async ({ client, positionals }) => emit(await client.call('session/unarchive', { sessionId: requireId(positionals) }), printJson),
   'workspace-delete': deleteWorkspace,
+  'workspace-purge': purgeWorkspace,
   purge: purgeArchived,
   'workspace-prune': async ({ client, options, json }) => emit(await client.call('workspace/prune', { dryRun: options['dry-run'] === true }), pick(json, printPrunedWorkspaces)),
 }
@@ -106,11 +107,28 @@ async function purgeArchived({ client, positionals, options, json }) {
   const allArchived = options['all-archived'] === true
   if (!allArchived && positionals.length === 0) throw new Error('purge needs archived session ids or --all-archived')
   const { items } = await client.call('sessions', { includeAll: true })
+  const workspaces = await client.call('workspaces')
   const plan = planPurge(items, { ids: positionals, allArchived })
-  if (options.yes !== true || plan.length === 0) return emit({ dryRun: true, plan }, pick(json, printPurge))
+  const removeEmptyWorkspaces = options['keep-workspaces'] !== true
+  const workspacesToRemove = removeEmptyWorkspaces ? planEmptyWorkspaces(workspaces, sessionIdsOf(plan)) : []
+  if (options.yes !== true || plan.length === 0) return emit({ dryRun: true, plan, workspacesToRemove }, pick(json, printPurge))
   requireNoRunningTurns(items)
-  const { result: deleted } = await restartServer(await locateServer(), ({ home }) => purgePlan(home, plan))
-  return emit({ dryRun: false, plan, deleted, server: describeServer(await locateServer()) }, pick(json, printPurge))
+  const { result } = await restartServer(await locateServer(), ({ home }) => purgePlan(home, plan, { removeEmptyWorkspaces }))
+  return emit({ dryRun: false, plan, workspacesToRemove, deleted: result.deletedLogs, removedWorkspaceIds: result.removedWorkspaceIds, server: describeServer(await locateServer()) }, pick(json, printPurge))
+}
+
+/** Plan purging a single workspace and every archived session in it, then execute with dsh web stopped. */
+async function purgeWorkspace({ client, positionals, options, json }) {
+  const target = positionals[0]
+  if (target === undefined) throw new Error('workspace-purge needs a workspace id or its directory path')
+  const { items } = await client.call('sessions', { includeAll: true })
+  const workspaces = await client.call('workspaces')
+  const wsPlan = planWorkspacePurge(items, workspaces, target)
+  const workspacesToRemove = [wsPlan.workspace]
+  if (options.yes !== true) return emit({ dryRun: true, plan: wsPlan.sessions, workspacesToRemove }, pick(json, printPurge))
+  requireNoRunningTurns(items)
+  const { result } = await restartServer(await locateServer(), ({ home }) => purgePlan(home, wsPlan.sessions, { removeEmptyWorkspaces: true, workspaceIds: [wsPlan.workspace.workspaceId] }))
+  return emit({ dryRun: false, plan: wsPlan.sessions, workspacesToRemove, deleted: result.deletedLogs, removedWorkspaceIds: result.removedWorkspaceIds, server: describeServer(await locateServer()) }, pick(json, printPurge))
 }
 
 async function readSession({ client, positionals, options, json }) {
@@ -165,6 +183,8 @@ function usage() {
   dshctl workspaces                      list workspaces
   dshctl workspace-delete <id | path>    unregister a workspace by id or absolute path; its directory and sessions stay
   dshctl workspace-prune [--dry-run]     unregister every workspace with no session at all; directories stay
+  dshctl workspace-purge <id | path> [--yes]
+                                         permanently delete a workspace and all its archived sessions; directory stays
   dshctl presets                         list agent presets usable with new --preset
   dshctl models                          providers, models, efforts and the default a new session inherits (no keys)
   dshctl knowledge-sources               dsh-rag sources by name and technology; says when dsh-rag is not installed
@@ -185,10 +205,11 @@ function usage() {
                                          archive; optionally stop work and unregister a workspace
                                          only when no other session belongs to it
   dshctl unarchive <id>                  bring an archived session back
-  dshctl purge <id...> | --all-archived [--yes]
-                                         permanently delete archived sessions and their subagents; without
-                                         --yes only shows what would go; with it dsh web restarts once,
-                                         so it refuses while any turn runs
+  dshctl purge <id...> | --all-archived [--yes] [--keep-workspaces]
+                                         permanently delete archived sessions and their subagents; empty
+                                         workspaces are unregistered unless --keep-workspaces; without --yes
+                                         only shows what would go; with it dsh web restarts once, so it
+                                         refuses while any turn runs
 
   Examples:
     dshctl health                              check first: "ready" must be true
