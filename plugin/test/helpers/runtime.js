@@ -1,13 +1,46 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
-export function runtime() {
+const PERMISSION_OPTIONS = [
+  { value: 'default', name: 'Default', description: 'Ask before running tools', internalSecret: 'host-only' },
+  { value: 'auto-edit', name: 'Auto Edit', description: 'Allow workspace edits' },
+  { value: 'full-access', name: 'Full Access' },
+]
+
+export function runtime({ withPermissions = false } = {}) {
   const sessions = new Map()
   const agents = new Map()
   const workspaces = []
   const archived = new Set()
   const listeners = new Set()
   const defaultSelection = { provider: 'original', model: 'default-model' }
-  const state = { sessions, workspaces, archived, defaultSelection, saves: 0, workspaceCreates: 0, promptDelay: 5, failure: undefined, flushes: 0, assistantMessages: undefined }
+  const state = {
+    sessions, workspaces, archived, defaultSelection,
+    saves: 0, workspaceCreates: 0, promptDelay: 5, failure: undefined, flushes: 0, assistantMessages: undefined,
+    permissionCalls: [], approvalPolicies: [],
+  }
+  const optionalServices = new Map()
+  if (withPermissions) {
+    optionalServices.set('permissionPresets', {
+      names: PERMISSION_OPTIONS.map((option) => option.value),
+      catalog: () => ({ defaultPreset: 'default', options: PERMISSION_OPTIONS }),
+      current: (session) => session.permissionPreset ?? 'default',
+      set: (session, preset) => {
+        session.permissionPreset = preset
+        state.permissionCalls.push({ method: 'set', sessionId: session.id, preset })
+      },
+      apply: (session, preset, setApproval) => {
+        session.permissionPreset = preset
+        state.permissionCalls.push({ method: 'apply', sessionId: session.id, preset })
+        return setApproval({ preset })
+      },
+    })
+    optionalServices.set('approval', {
+      setPolicy: (agent, policy) => {
+        agent.approvalPolicy = policy
+        state.approvalPolicies.push({ sessionId: agent.id, policy })
+      },
+    })
+  }
   const remote = (code) => Object.assign(new Error(code), { code, isDSHRemoteError: true })
   const ctx = {
     sessionController: {
@@ -76,6 +109,7 @@ export function runtime() {
     agents: { get: (id) => agents.get(id) },
     sessions: { get: (id) => sessions.get(id), flush: async () => { state.flushes++ } },
     commands: { find: () => undefined },
+    get: (name) => optionalServices.get(name),
     on: (name, listener) => { listeners.add(listener); return () => listeners.delete(listener) },
     effect: (execute) => { const dispose = execute(); return async () => dispose() },
   }
