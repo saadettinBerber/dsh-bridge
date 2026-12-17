@@ -128,19 +128,31 @@ function failingRename(codes) {
   return rename
 }
 
+function writeWorkspaceStore({ defaultWorkspaceId, workspaceIds, archivedSessionIds, workspaces }) {
+  writeJson(join(home, 'storages', 'workspace.json'), {
+    unit: { name: 'workspace', version: 2 },
+    global: {
+      initialized: true,
+      ...(defaultWorkspaceId === undefined ? {} : { defaultWorkspaceId }),
+      workspaceIds,
+      archivedSessionIds,
+    },
+    tables: { workspaces },
+  })
+}
+
 test('purging the last session of a workspace removes that workspace entry while keeping its directory on disk', () => {
   const projectDir = join(home, 'projects', 'app')
   mkdirSync(projectDir, { recursive: true })
   mkdirSync(join(home, 'sessions', '--app--', 'session-old'), { recursive: true })
-  writeJson(join(home, 'storages', 'workspace.json'), {
-    unit: { name: 'workspace', version: 2 },
-    global: { initialized: true, defaultWorkspaceId: 'ws-default', workspaceIds: ['ws-default', 'ws-app', 'ws-already-empty'], archivedSessionIds: ['session-old'] },
-    tables: {
-      workspaces: {
-        'ws-default': { path: join(home, 'default'), title: 'default', sessionIds: [] },
-        'ws-app': { path: projectDir, title: 'app', sessionIds: ['session-old'] },
-        'ws-already-empty': { path: join(home, 'empty'), title: 'empty', sessionIds: [] },
-      },
+  writeWorkspaceStore({
+    defaultWorkspaceId: 'ws-default',
+    workspaceIds: ['ws-default', 'ws-app', 'ws-already-empty'],
+    archivedSessionIds: ['session-old'],
+    workspaces: {
+      'ws-default': { path: join(home, 'default'), title: 'default', sessionIds: [] },
+      'ws-app': { path: projectDir, title: 'app', sessionIds: ['session-old'] },
+      'ws-already-empty': { path: join(home, 'empty'), title: 'empty', sessionIds: [] },
     },
   })
 
@@ -154,14 +166,13 @@ test('purging the last session of a workspace removes that workspace entry while
 
 test('purge never removes defaultWorkspaceId or unrelated empty workspaces, even when explicitly targeted', () => {
   mkdirSync(join(home, 'sessions', '--def--', 'session-old'), { recursive: true })
-  writeJson(join(home, 'storages', 'workspace.json'), {
-    unit: { name: 'workspace', version: 2 },
-    global: { initialized: true, defaultWorkspaceId: 'ws-default', workspaceIds: ['ws-default', 'ws-empty'], archivedSessionIds: ['session-old'] },
-    tables: {
-      workspaces: {
-        'ws-default': { path: join(home, 'default'), title: 'default', sessionIds: ['session-old'] },
-        'ws-empty': { path: join(home, 'empty'), title: 'empty', sessionIds: [] },
-      },
+  writeWorkspaceStore({
+    defaultWorkspaceId: 'ws-default',
+    workspaceIds: ['ws-default', 'ws-empty'],
+    archivedSessionIds: ['session-old'],
+    workspaces: {
+      'ws-default': { path: join(home, 'default'), title: 'default', sessionIds: ['session-old'] },
+      'ws-empty': { path: join(home, 'empty'), title: 'empty', sessionIds: [] },
     },
   })
 
@@ -176,13 +187,11 @@ test('purge never removes defaultWorkspaceId or unrelated empty workspaces, even
 
 test('purge with removeEmptyWorkspaces false keeps the emptied workspace', () => {
   mkdirSync(join(home, 'sessions', '--app--', 'session-old'), { recursive: true })
-  writeJson(join(home, 'storages', 'workspace.json'), {
-    unit: { name: 'workspace', version: 2 },
-    global: { initialized: true, workspaceIds: ['ws-app'], archivedSessionIds: ['session-old'] },
-    tables: {
-      workspaces: {
-        'ws-app': { path: join(home, 'app'), title: 'app', sessionIds: ['session-old'] },
-      },
+  writeWorkspaceStore({
+    workspaceIds: ['ws-app'],
+    archivedSessionIds: ['session-old'],
+    workspaces: {
+      'ws-app': { path: join(home, 'app'), title: 'app', sessionIds: ['session-old'] },
     },
   })
 
@@ -207,7 +216,7 @@ test('planEmptyWorkspaces returns only touched workspaces that become empty with
 
   const result = planEmptyWorkspaces(workspaces, new Set(toDelete))
 
-  assert.deepEqual(result.map((ws) => ws.workspaceId), ['ws-2'])
+  assert.deepEqual(result.map((workspace) => workspace.workspaceId), ['ws-2'])
   assert.deepEqual(workspaces.items[0].sessionIds, ['s1', 's2'])
   assert.deepEqual(workspaces.items[1].sessionIds, ['s3'])
 })
@@ -216,7 +225,7 @@ test('planWorkspacePurge resolves by id, exact path, or canonical symlink path a
   const realDir = join(home, 'real-proj')
   const linkDir = join(home, 'link-proj')
   mkdirSync(realDir, { recursive: true })
-  symlinkSync(realDir, linkDir)
+  symlinkSync(realDir, linkDir, 'junction')
   const workspaces = {
     items: [
       { workspaceId: 'ws-1', path: realDir, title: 'real', sessionIds: ['session-old', 'child'] },
@@ -256,27 +265,35 @@ test('planWorkspacePurge rejects unknown workspaces and workspaces containing un
   assert.throws(() => planWorkspacePurge(rows, workspaces, 'ws-orphan-sub'), /dshctl archive/)
 })
 
-test('purgePlan removes an already-empty targeted workspace and aborts if target workspace gained an unarchived session on disk', () => {
+test('purgePlan removes an already-empty targeted workspace while keeping its directory on disk', () => {
   const projectDir = join(home, 'target-proj')
   mkdirSync(projectDir, { recursive: true })
-  writeJson(join(home, 'storages', 'workspace.json'), {
-    unit: { name: 'workspace', version: 2 },
-    global: { initialized: true, workspaceIds: ['ws-empty', 'ws-race'], archivedSessionIds: ['session-old'] },
-    tables: {
-      workspaces: {
-        'ws-empty': { path: projectDir, title: 'empty', sessionIds: [] },
-        'ws-race': { path: join(home, 'race'), title: 'race', sessionIds: ['session-old', 'session-kept'] },
-      },
+  writeWorkspaceStore({
+    workspaceIds: ['ws-empty'],
+    archivedSessionIds: [],
+    workspaces: {
+      'ws-empty': { path: projectDir, title: 'empty', sessionIds: [] },
     },
   })
-  mkdirSync(join(home, 'sessions', '--race--', 'session-old'), { recursive: true })
 
-  const emptyResult = purgePlan(home, [], { workspaceIds: ['ws-empty'] })
-  assert.deepEqual(emptyResult, { deletedLogs: [], removedWorkspaceIds: ['ws-empty'] })
+  const result = purgePlan(home, [], { workspaceIds: ['ws-empty'] })
+
+  assert.deepEqual(result, { deletedLogs: [], removedWorkspaceIds: ['ws-empty'] })
   assert.equal(readJson(join(home, 'storages', 'workspace.json')).tables.workspaces['ws-empty'], undefined)
   assert.equal(existsSync(projectDir), true)
+})
 
+test('purgePlan aborts when a targeted workspace gained an unarchived session on disk', () => {
+  mkdirSync(join(home, 'sessions', '--race--', 'session-old'), { recursive: true })
+  writeWorkspaceStore({
+    workspaceIds: ['ws-race'],
+    archivedSessionIds: ['session-old'],
+    workspaces: {
+      'ws-race': { path: join(home, 'race'), title: 'race', sessionIds: ['session-old', 'session-kept'] },
+    },
+  })
   const plan = planPurge(ROWS, { ids: ['session-old'], allArchived: false })
+
   assert.throws(() => purgePlan(home, plan, { workspaceIds: ['ws-race'] }), /session-kept.*nothing was deleted/)
   assert.equal(existsSync(join(home, 'sessions', '--race--', 'session-old')), true)
   assert.ok(readJson(join(home, 'storages', 'workspace.json')).tables.workspaces['ws-race'])
