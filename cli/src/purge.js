@@ -27,11 +27,7 @@ export function planPurge(items, { ids, allArchived }) {
 /** Pure query: return workspaces that contain at least one deleted session and will have zero remaining sessions. */
 export function planEmptyWorkspaces(workspaces, sessionIdsToDelete) {
   const deleting = sessionIdsToDelete instanceof Set ? sessionIdsToDelete : new Set(sessionIdsToDelete)
-  return toList(workspaces).filter((workspace) => {
-    const current = workspace.sessionIds ?? []
-    const touched = current.some((id) => deleting.has(id))
-    return touched && current.every((id) => deleting.has(id))
-  })
+  return toList(workspaces).filter((workspace) => isEmptiedWorkspace(workspace.sessionIds ?? [], deleting))
 }
 
 /** Pure query: resolve a workspace by id or path and plan purging every archived session in it. */
@@ -65,10 +61,7 @@ export function requireNoRunningTurns(items) {
  */
 export function purgePlan(dshHome, plan, options = {}) {
   const store = readStore(join(dshHome, 'storages', 'workspace.json'))
-  const archived = new Set(store?.global?.archivedSessionIds ?? [])
-  const unarchived = plan.map(({ root }) => root.sessionId).filter((id) => !archived.has(id))
-  if (unarchived.length > 0) throw new Error(`${unarchived.join(', ')} is no longer archived; nothing was deleted`)
-  verifyTargetWorkspacesArchived(store, plan, options.workspaceIds ?? [])
+  verifyPlanOnDisk(store, plan, options.workspaceIds ?? [])
   return executePurge(dshHome, sessionIdsOf(plan), options)
 }
 
@@ -91,14 +84,13 @@ export function dropFromWorkspaces(store, ids, { removeEmptyWorkspaces = true, w
   const defaultWorkspaceId = store.global?.defaultWorkspaceId
   const removedWorkspaceIds = []
 
-  for (const [wsId, workspace] of Object.entries(workspaces)) {
+  for (const [workspaceId, workspace] of Object.entries(workspaces)) {
     const current = workspace.sessionIds ?? []
-    const touched = current.some((id) => ids.has(id))
+    const emptied = removeEmptyWorkspaces && isEmptiedWorkspace(current, ids)
     workspace.sessionIds = keep(current)
-    const emptied = removeEmptyWorkspaces && touched && workspace.sessionIds.length === 0
-    if ((emptied || explicitTargets.has(wsId)) && wsId !== defaultWorkspaceId) {
-      delete workspaces[wsId]
-      removedWorkspaceIds.push(wsId)
+    if ((emptied || explicitTargets.has(workspaceId)) && workspaceId !== defaultWorkspaceId) {
+      delete workspaces[workspaceId]
+      removedWorkspaceIds.push(workspaceId)
     }
   }
 
@@ -121,40 +113,30 @@ export function renameWithRetry(from, to, rename = renameSync) {
   }
 }
 
-function executePurge(dshHome, sessionIds, options) {
-  const ids = new Set(sessionIds)
-  const removedWorkspaceIds = rewriteStore(join(dshHome, 'storages', 'workspace.json'), (store) => dropFromWorkspaces(store, ids, options)) ?? []
-  rewriteStore(join(dshHome, 'storages', 'session_projcache.json'), (store) => dropFromProjectionCache(store, ids))
-  for (const id of ids) rmSync(join(dshHome, 'storages', 'session_projcache', 'sessions', `${id}.json`), { force: true })
-  const deletedLogs = sessionIds.flatMap((id) => logDirectories(dshHome, id))
-  for (const dir of deletedLogs) rmSync(dir, { recursive: true, force: true })
-  return { deletedLogs, removedWorkspaceIds }
+function isEmptiedWorkspace(currentSessionIds, deletedIds) {
+  return currentSessionIds.some((id) => deletedIds.has(id)) && currentSessionIds.every((id) => deletedIds.has(id))
 }
 
-function verifyTargetWorkspacesArchived(store, plan, workspaceIds) {
-  if (workspaceIds.length === 0) return
-  const archived = new Set(store?.global?.archivedSessionIds ?? [])
-  const plannedSubagents = new Set(plan.flatMap(({ subagents }) => subagents.map((item) => item.sessionId)))
-  const workspaces = store?.tables?.workspaces ?? {}
-  for (const wsId of workspaceIds) {
-    const workspace = workspaces[wsId]
-    if (workspace === undefined) continue
-    const unarchived = (workspace.sessionIds ?? []).filter((id) => !archived.has(id) && !plannedSubagents.has(id))
-    if (unarchived.length > 0) {
-      throw new Error(`workspace ${wsId} contains unarchived session(s) ${unarchived.join(', ')}; nothing was deleted`)
-    }
-  }
+function requirePurgeable(byId, id) {
+  const item = byId.get(id)
+  if (item === undefined) throw new Error(`no session ${id}`)
+  if (item.origin === 'subagent') throw new Error(`${id} is a subagent session; purge its root session ${item.parentSessionId} instead`)
+  if (!item.archived) throw new Error(`${id} is not archived; only archived sessions can be purged (dshctl archive ${id} first)`)
+  return item
+}
+
+function descendantsOf(items, parentId) {
+  return items.filter((item) => item.parentSessionId === parentId).flatMap((child) => [child, ...descendantsOf(items, child.sessionId)])
 }
 
 function resolveWorkspace(workspaces, target) {
   const list = toList(workspaces)
-  const byId = list.find((ws) => ws.workspaceId === target)
-  if (byId !== undefined) return byId
-  const byExactPath = list.find((ws) => ws.path === target)
-  if (byExactPath !== undefined) return byExactPath
+  const direct = list.find((workspace) => workspace.workspaceId === target)
+    ?? list.find((workspace) => workspace.path === target)
+  if (direct !== undefined) return direct
   const canonicalTarget = canonicalPath(target)
-  const byCanonicalPath = list.find((ws) => ws.path !== undefined && canonicalPath(ws.path) === canonicalTarget)
-  if (byCanonicalPath !== undefined) return byCanonicalPath
+  const canonicalMatch = list.find((workspace) => workspace.path !== undefined && canonicalPath(workspace.path) === canonicalTarget)
+  if (canonicalMatch !== undefined) return canonicalMatch
   throw new Error(`no workspace matches "${target}"`)
 }
 
@@ -167,39 +149,17 @@ function canonicalPath(pathValue) {
 }
 
 function classifyWorkspaceSessions(byId, workspaceSessionIds) {
-  const rootIds = []
-  const seenRoots = new Set()
-  const unarchived = []
-  const seenUnarchived = new Set()
-  const addRoot = (id) => {
-    if (!seenRoots.has(id)) {
-      seenRoots.add(id)
-      rootIds.push(id)
-    }
-  }
-  const addUnarchived = (id) => {
-    if (!seenUnarchived.has(id)) {
-      seenUnarchived.add(id)
-      unarchived.push(id)
-    }
-  }
-
+  const rootIds = new Set()
+  const unarchived = new Set()
   for (const id of workspaceSessionIds) {
     const item = byId.get(id)
     if (item === undefined) throw new Error(`no session ${id}`)
-    if (item.origin !== 'subagent') {
-      if (item.archived) addRoot(item.sessionId)
-      else addUnarchived(item.sessionId)
-      continue
-    }
-    const root = rootAncestorOf(byId, item)
-    if (root !== undefined && root.origin !== 'subagent' && root.archived) {
-      addRoot(root.sessionId)
-      continue
-    }
-    if (!item.archived) addUnarchived(root !== undefined && root.origin !== 'subagent' ? root.sessionId : item.sessionId)
+    const root = item.origin === 'subagent' ? rootAncestorOf(byId, item) : item
+    const hasRoot = root !== undefined && root.origin !== 'subagent'
+    if (hasRoot && root.archived) rootIds.add(root.sessionId)
+    else if (!item.archived) unarchived.add(hasRoot ? root.sessionId : item.sessionId)
   }
-  return { rootIds, unarchived }
+  return { rootIds: [...rootIds], unarchived: [...unarchived] }
 }
 
 function rootAncestorOf(byId, item) {
@@ -218,16 +178,35 @@ function toList(collection) {
   return Array.isArray(collection) ? collection : (collection?.items ?? [])
 }
 
-function requirePurgeable(byId, id) {
-  const item = byId.get(id)
-  if (item === undefined) throw new Error(`no session ${id}`)
-  if (item.origin === 'subagent') throw new Error(`${id} is a subagent session; purge its root session ${item.parentSessionId} instead`)
-  if (!item.archived) throw new Error(`${id} is not archived; only archived sessions can be purged (dshctl archive ${id} first)`)
-  return item
+function verifyPlanOnDisk(store, plan, workspaceIds) {
+  const archived = new Set(store?.global?.archivedSessionIds ?? [])
+  const unarchivedRoots = plan.map(({ root }) => root.sessionId).filter((id) => !archived.has(id))
+  if (unarchivedRoots.length > 0) throw new Error(`${unarchivedRoots.join(', ')} is no longer archived; nothing was deleted`)
+  verifyTargetWorkspacesArchived(store, archived, plan, workspaceIds)
 }
 
-function descendantsOf(items, parentId) {
-  return items.filter((item) => item.parentSessionId === parentId).flatMap((child) => [child, ...descendantsOf(items, child.sessionId)])
+function verifyTargetWorkspacesArchived(store, archived, plan, workspaceIds) {
+  if (workspaceIds.length === 0) return
+  const plannedSubagents = new Set(plan.flatMap(({ subagents }) => subagents.map((item) => item.sessionId)))
+  const workspaces = store?.tables?.workspaces ?? {}
+  for (const workspaceId of workspaceIds) {
+    const workspace = workspaces[workspaceId]
+    if (workspace === undefined) continue
+    const unarchived = (workspace.sessionIds ?? []).filter((id) => !archived.has(id) && !plannedSubagents.has(id))
+    if (unarchived.length > 0) {
+      throw new Error(`workspace ${workspaceId} contains unarchived session(s) ${unarchived.join(', ')}; nothing was deleted`)
+    }
+  }
+}
+
+function executePurge(dshHome, sessionIds, options) {
+  const ids = new Set(sessionIds)
+  const removedWorkspaceIds = rewriteStore(join(dshHome, 'storages', 'workspace.json'), (store) => dropFromWorkspaces(store, ids, options)) ?? []
+  rewriteStore(join(dshHome, 'storages', 'session_projcache.json'), (store) => dropFromProjectionCache(store, ids))
+  for (const id of ids) rmSync(join(dshHome, 'storages', 'session_projcache', 'sessions', `${id}.json`), { force: true })
+  const deletedLogs = sessionIds.flatMap((id) => logDirectories(dshHome, id))
+  for (const dir of deletedLogs) rmSync(dir, { recursive: true, force: true })
+  return { deletedLogs, removedWorkspaceIds }
 }
 
 /** Session logs live under a directory named after their cwd; the id alone does not say which. */

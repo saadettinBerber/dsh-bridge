@@ -97,8 +97,7 @@ function exitCodeOf(outcome) {
 
 /** An absolute path on this OS (`/srv/x`, `C:\x`) is a directory; anything else is a workspace id. */
 async function deleteWorkspace({ client, positionals }) {
-  const target = positionals[0]
-  if (target === undefined) throw new Error('workspace-delete needs a workspace id or its directory path')
+  const target = requireWorkspaceTarget(positionals, 'workspace-delete')
   return emit(await client.call('workspace/delete', isAbsolute(target) ? { path: target } : { workspaceId: target }), printJson)
 }
 
@@ -111,24 +110,42 @@ async function purgeArchived({ client, positionals, options, json }) {
   const plan = planPurge(items, { ids: positionals, allArchived })
   const removeEmptyWorkspaces = options['keep-workspaces'] !== true
   const workspacesToRemove = removeEmptyWorkspaces ? planEmptyWorkspaces(workspaces, sessionIdsOf(plan)) : []
-  if (options.yes !== true || plan.length === 0) return emit({ dryRun: true, plan, workspacesToRemove }, pick(json, printPurge))
-  requireNoRunningTurns(items)
-  const { result } = await restartServer(await locateServer(), ({ home }) => purgePlan(home, plan, { removeEmptyWorkspaces }))
-  return emit({ dryRun: false, plan, workspacesToRemove, deleted: result.deletedLogs, removedWorkspaceIds: result.removedWorkspaceIds, server: describeServer(await locateServer()) }, pick(json, printPurge))
+  return runPurgePlan({
+    items,
+    plan,
+    workspacesToRemove,
+    purgeOptions: { removeEmptyWorkspaces },
+    confirmed: options.yes === true && plan.length > 0,
+    json,
+  })
 }
 
 /** Plan purging a single workspace and every archived session in it, then execute with dsh web stopped. */
 async function purgeWorkspace({ client, positionals, options, json }) {
-  const target = positionals[0]
-  if (target === undefined) throw new Error('workspace-purge needs a workspace id or its directory path')
+  const target = requireWorkspaceTarget(positionals, 'workspace-purge')
   const { items } = await client.call('sessions', { includeAll: true })
   const workspaces = await client.call('workspaces')
-  const wsPlan = planWorkspacePurge(items, workspaces, target)
-  const workspacesToRemove = [wsPlan.workspace]
-  if (options.yes !== true) return emit({ dryRun: true, plan: wsPlan.sessions, workspacesToRemove }, pick(json, printPurge))
+  const workspacePlan = planWorkspacePurge(items, workspaces, target)
+  return runPurgePlan({
+    items,
+    plan: workspacePlan.sessions,
+    workspacesToRemove: [workspacePlan.workspace],
+    purgeOptions: { removeEmptyWorkspaces: true, workspaceIds: [workspacePlan.workspace.workspaceId] },
+    confirmed: options.yes === true,
+    json,
+  })
+}
+
+async function runPurgePlan({ items, plan, workspacesToRemove, purgeOptions, confirmed, json }) {
+  if (!confirmed) return emit({ dryRun: true, plan, workspacesToRemove }, pick(json, printPurge))
   requireNoRunningTurns(items)
-  const { result } = await restartServer(await locateServer(), ({ home }) => purgePlan(home, wsPlan.sessions, { removeEmptyWorkspaces: true, workspaceIds: [wsPlan.workspace.workspaceId] }))
-  return emit({ dryRun: false, plan: wsPlan.sessions, workspacesToRemove, deleted: result.deletedLogs, removedWorkspaceIds: result.removedWorkspaceIds, server: describeServer(await locateServer()) }, pick(json, printPurge))
+  const { result } = await restartServer(await locateServer(), ({ home }) => purgePlan(home, plan, purgeOptions))
+  return emit({ dryRun: false, plan, workspacesToRemove, deleted: result.deletedLogs, removedWorkspaceIds: result.removedWorkspaceIds, server: describeServer(await locateServer()) }, pick(json, printPurge))
+}
+
+function requireWorkspaceTarget(positionals, command) {
+  if (positionals[0] === undefined) throw new Error(`${command} needs a workspace id or its directory path`)
+  return positionals[0]
 }
 
 async function readSession({ client, positionals, options, json }) {

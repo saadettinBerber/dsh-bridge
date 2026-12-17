@@ -64,7 +64,7 @@ function printPurgedWorkspaces(dryRun, workspaces) {
 
 function resolveRemovedWorkspaces(workspacesToRemove, removedWorkspaceIds) {
   if (removedWorkspaceIds === undefined) return workspacesToRemove
-  return removedWorkspaceIds.map((id) => workspacesToRemove.find((ws) => ws.workspaceId === id) ?? { workspaceId: id, path: '' })
+  return removedWorkspaceIds.map((id) => workspacesToRemove.find((workspace) => workspace.workspaceId === id) ?? { workspaceId: id, path: '' })
 }
 
 export function printPrunedWorkspaces({ dryRun, workspaces }) {
