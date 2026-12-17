@@ -20,25 +20,17 @@ export async function awaitPromptOutcome(ctx, { sessionId, rpcId, messageId, tim
 export async function awaitTurnEndAfter(ctx, { sessionId, rpcId, messageId, afterSeq, deadline, approvals }) {
   const result = await waitUntil(ctx, sessionId, deadline, (session) => probeTurnOrApproval(session, sessionId, afterSeq, approvals), approvals)
   const session = ctx.sessions.get(sessionId)
-  if (result?.type === 'approval') {
-    const issues = session ? summarizeTurnIssues(session.snapshotEvents(), afterSeq) : []
-    return {
-      status: 'waiting_approval',
-      sessionId,
-      rpcId,
-      messageId,
-      afterSeq,
-      pendingApprovals: result.pendingApprovals,
-      ...(issues.length === 0 ? {} : { issues }),
-    }
-  }
-  if (result === undefined) {
-    const issues = session ? summarizeTurnIssues(session.snapshotEvents(), afterSeq) : []
-    return { status: 'running', sessionId, rpcId, messageId, afterSeq, ...(issues.length === 0 ? {} : { issues }) }
-  }
+  const base = { sessionId, rpcId, messageId, afterSeq }
+  if (result?.type === 'approval') return pendingOutcome('waiting_approval', session, base, { pendingApprovals: result.pendingApprovals })
+  if (result === undefined) return pendingOutcome('running', session, base)
   if (session === undefined) throw notFound('session left the live store before its turn could be read', { sessionId })
   await ctx.sessions.flush(session)
   return { status: 'done', sessionId, rpcId, messageId, ...summarizeTurn(session.snapshotEvents(), afterSeq, result.seq) }
+}
+
+function pendingOutcome(status, session, base, extra = {}) {
+  const issues = session ? summarizeTurnIssues(session.snapshotEvents(), base.afterSeq) : []
+  return { status, ...base, ...extra, ...(issues.length === 0 ? {} : { issues }) }
 }
 
 function probeTurnOrApproval(session, sessionId, afterSeq, approvals) {
@@ -110,13 +102,17 @@ function waitUntil(ctx, sessionId, deadline, probe, approvals) {
 /** `global` because session events are emitted from Agent scopes; dsh's own follow() listens the same way. */
 function subscribeUntil(ctx, sessionId, deadline, probeNow, resolve, approvals) {
   let settled = false
+  let release
+  let unsubscribe
+  let unsubscribeApprovals
+  let timer
   const finish = (value) => {
     if (settled) return
     settled = true
-    unsubscribe()
+    unsubscribe?.()
     unsubscribeApprovals?.()
     clearTimeout(timer)
-    void release()
+    void release?.()
     resolve(value)
   }
   const checkProbe = () => {
@@ -129,10 +125,15 @@ function subscribeUntil(ctx, sessionId, deadline, probeNow, resolve, approvals) 
     }
   }
   // Ends the wait when the plugin unloads, so a pending timer never holds a stopping dsh web open.
-  const release = ctx.effect(() => () => finish(undefined), 'dsh-bridge: pending wait')
-  const unsubscribe = ctx.on('session/event', (session) => {
+  release = ctx.effect(() => () => finish(undefined), 'dsh-bridge: pending wait')
+  if (settled) return
+  unsubscribe = ctx.on('session/event', (session) => {
     if (session.id === sessionId) checkProbe()
   }, { global: true })
-  const unsubscribeApprovals = approvals?.onChange(() => checkProbe())
-  const timer = setTimeout(() => finish(undefined), Math.max(0, deadline - Date.now()))
+  if (settled) return void unsubscribe?.()
+  unsubscribeApprovals = approvals?.onChange((record) => {
+    if (record.sessionId === sessionId) checkProbe()
+  })
+  if (settled) return void unsubscribeApprovals?.()
+  if (!settled) timer = setTimeout(() => finish(undefined), Math.max(0, deadline - Date.now()))
 }

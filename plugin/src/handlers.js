@@ -36,13 +36,16 @@ export function createHandlers(ctx, options) {
       const id = requireSessionId(body)
       if (writers.has(id) || (body.mode !== 'steer' && liveStatus(ctx, id, approvals).running)) throw sessionBusy()
       writers.add(id)
-      try { return await sendPrompt(ctx, api, body, pollMs(body.waitMs), approvals) } finally { writers.delete(id) }
+      try { return await sendPrompt(ctx, api, body, pollMs(body.waitMs), approvals, metadata) } finally { writers.delete(id) }
     },
     'session/wait': (body) => waitPrompt(ctx, body, pollMs(body.waitMs), approvals),
     'session/read': (body) => readSession(api, body),
     'session/events': (body) => readEvents(ctx, body, Math.min(body.waitMs ?? 0, options.maxPollMs)),
     'session/status': (body) => liveStatus(ctx, requireSessionId(body), approvals),
-    'session/approvals': (body) => ({ sessionId: requireSessionId(body), items: approvals.list(requireSessionId(body)) }),
+    'session/approvals': (body) => {
+      const sessionId = requireSessionId(body)
+      return { sessionId, items: approvals.list(sessionId) }
+    },
     'session/approval/decide': (body) => decideApproval(approvals, body),
     'session/cancel': (body) => api.cancel(requireSessionId(body)),
     'session/commands': (body) => listCommands(api, requireSessionId(body)),
@@ -172,11 +175,13 @@ async function handleSessionPermission(api, body) {
 }
 
 /** A line the web composer would run as a host command runs as one here too; everything else, skills included, is a prompt. */
-async function sendPrompt(ctx, api, body, waitMs, approvals) {
+async function sendPrompt(ctx, api, body, waitMs, approvals, metadata) {
   const sessionId = requireSessionId(body)
   if (typeof body.text !== 'string' || body.text.trim() === '') throw badRequest('text is required')
-  if (body.permission !== undefined) await api.selectSessionPermission(sessionId, body.permission, { live: true })
-  const command = await runIfCommand(ctx, api, { sessionId, text: body.text, timeoutMs: waitMs })
+  if (body.permission !== undefined) {
+    await metadata(() => api.selectSessionPermission(sessionId, body.permission, { live: true }))
+  }
+  const command = await runIfCommand(ctx, api, { sessionId, text: body.text, timeoutMs: waitMs, approvals })
   if (command !== undefined) return command
   const mode = body.mode === 'steer' ? 'steer' : 'queue'
   const rpcId = await api.prompt({ sessionId, mode, text: body.text })

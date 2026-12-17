@@ -11,7 +11,7 @@ export function summarizeTurn(events, fromSeq, endSeq) {
   const end = window.find((event) => event.type === 'turn/end')
   const turn = end?.data.turn
   const toolCalls = window.filter((event) => event.type === 'tool/call').map((event) => event.data.name)
-  const issues = summarizeTurnIssues(events, fromSeq, endSeq)
+  const issues = collectTurnIssues(window)
   return {
     turn,
     reason: turnReason(end?.data.reason),
@@ -27,14 +27,18 @@ export function summarizeTurn(events, fromSeq, endSeq) {
 /** Collect tool failures and non-approved permission decisions from a turn window. */
 export function summarizeTurnIssues(events, fromSeq, endSeq) {
   const window = events.filter((event) => event.seq > fromSeq && (endSeq === undefined || event.seq <= endSeq))
+  return collectTurnIssues(window)
+}
+
+function collectTurnIssues(window) {
   const callsById = new Map()
   const askedById = new Map()
   const issues = []
 
   for (const event of window) {
     if (event.type === 'tool/call') {
-      const callId = event.data?.callId
-      if (typeof callId === 'string' && callId !== '') {
+      const callId = nonEmptyString(event.data?.callId)
+      if (callId !== undefined) {
         callsById.set(callId, { name: event.data.name ?? null, target: summarizeArguments(event.data.arguments) })
       }
       continue
@@ -44,8 +48,9 @@ export function summarizeTurnIssues(events, fromSeq, endSeq) {
       if (issue !== undefined) issues.push(issue)
       continue
     }
-    if (event.type === 'approval/asked' && typeof event.data?.id === 'string' && event.data.id !== '') {
-      askedById.set(event.data.id, event.data)
+    if (event.type === 'approval/asked') {
+      const id = nonEmptyString(event.data?.id)
+      if (id !== undefined) askedById.set(id, event.data)
       continue
     }
     if (event.type === 'approval/decided' && event.data?.outcome !== 'allowed-once') {
@@ -105,10 +110,6 @@ function summarizeArguments(args) {
     // Non-JSON tool arguments fall back to a bounded raw preview.
   }
   return clipExact(trimmed, ARG_TARGET_MAX_CHARS)
-}
-
-function clipExact(text, maxChars) {
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
 }
 
 /** Sum model-call usage for this completed turn; title projections live outside this event log. */
@@ -180,25 +181,30 @@ function transcriptItem(event, maxChars, callsById) {
     case 'developer/message': return developerItem(base, event.data)
     case 'assistant/message': return { ...base, role: 'assistant', turn: event.data.turn, text: textOf(event.data.message.content) }
     case 'tool/call': {
-      if (typeof event.data?.callId === 'string' && event.data.callId !== '' && typeof event.data?.name === 'string') {
-        callsById?.set(event.data.callId, event.data.name)
+      const callId = nonEmptyString(event.data?.callId)
+      if (callId !== undefined && typeof event.data?.name === 'string') {
+        callsById?.set(callId, event.data.name)
       }
       return { ...base, role: 'tool_call', turn: event.data.turn, name: event.data.name, arguments: clip(event.data.arguments, maxChars) }
     }
     case 'tool/result': return toolResultItem(base, event.data, maxChars, callsById)
-    case 'approval/asked': return {
-      ...base,
-      role: 'approval',
-      phase: 'asked',
-      requestId: event.data.id,
-      toolName: event.data.toolName,
-      ...(event.data.callId ? { callId: event.data.callId } : {}),
-      ...(event.data.reason ? { reason: clip(event.data.reason, maxChars) } : {}),
-    }
+    case 'approval/asked': return approvalAskedItem(base, event.data, maxChars)
     case 'approval/decided': return { ...base, role: 'approval', phase: 'decided', requestId: event.data.id, outcome: event.data.outcome }
     case 'turn/start': return { ...base, role: 'turn', phase: 'start', turn: event.data.turn }
     case 'turn/end': return { ...base, role: 'turn', phase: 'end', turn: event.data.turn, reason: event.data.reason }
     default: return undefined
+  }
+}
+
+function approvalAskedItem(base, data, maxChars) {
+  return {
+    ...base,
+    role: 'approval',
+    phase: 'asked',
+    requestId: data.id,
+    toolName: data.toolName,
+    ...optionalField('callId', data.callId || undefined),
+    ...optionalField('reason', data.reason ? clip(data.reason, maxChars) : undefined),
   }
 }
 
@@ -210,7 +216,7 @@ function toolResultItem(base, data, maxChars, callsById) {
     ...base,
     role: 'tool_result',
     turn: data.turn,
-    text: clip(textOf(data.message.content), maxChars),
+    text: clip(textOf(data.message?.content), maxChars),
     error: data.error,
     ...optionalField('toolName', toolName),
     ...optionalField('isError', isError),
@@ -226,21 +232,23 @@ function hasErrorBlock(content) {
 }
 
 function toolResultCallId(data) {
-  if (typeof data?.callId === 'string' && data.callId !== '') return data.callId
-  if (typeof data?.message?.toolCallId === 'string' && data.message.toolCallId !== '') return data.message.toolCallId
-  const block = Array.isArray(data?.message?.content)
-    ? data.message.content.find((item) => item?.type === 'tool-result' && typeof item.toolCallId === 'string' && item.toolCallId !== '')
-    : undefined
-  return block?.toolCallId
+  return toolResultField(data, 'callId', 'toolCallId')
 }
 
 function toolResultBlockToolName(data) {
-  if (typeof data?.toolName === 'string' && data.toolName !== '') return data.toolName
-  if (typeof data?.message?.toolName === 'string' && data.message.toolName !== '') return data.message.toolName
-  const block = Array.isArray(data?.message?.content)
-    ? data.message.content.find((item) => item?.type === 'tool-result' && typeof item.toolName === 'string' && item.toolName !== '')
-    : undefined
-  return block?.toolName
+  return toolResultField(data, 'toolName', 'toolName')
+}
+
+function toolResultField(data, topKey, blockKey) {
+  const direct = nonEmptyString(data?.[topKey]) ?? nonEmptyString(data?.message?.[blockKey])
+  if (direct !== undefined) return direct
+  if (!Array.isArray(data?.message?.content)) return undefined
+  const block = data.message.content.find((item) => item?.type === 'tool-result' && nonEmptyString(item[blockKey]) !== undefined)
+  return block?.[blockKey]
+}
+
+function nonEmptyString(value) {
+  return typeof value === 'string' && value !== '' ? value : undefined
 }
 
 /** Runtime-context snapshots and other plugin-injected messages share the user role but are not the person talking. */
@@ -284,6 +292,10 @@ function blockText(block) {
 function clip(text, maxChars) {
   if (typeof text !== 'string') return text
   return text.length <= maxChars ? text : `${text.slice(0, maxChars)}… [+${text.length - maxChars} chars]`
+}
+
+function clipExact(text, maxChars) {
+  return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
 }
 
 function countBy(names) {

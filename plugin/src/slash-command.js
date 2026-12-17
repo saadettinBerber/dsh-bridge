@@ -22,7 +22,7 @@ export function parseCommandLine(text) {
  * agent, and it either takes input or was sent bare. Returns undefined when the line must be
  * sent as a prompt instead (no slash, a skill, an unknown name, arguments to an input-less command).
  */
-export async function runIfCommand(ctx, api, { sessionId, text, timeoutMs }) {
+export async function runIfCommand(ctx, api, { sessionId, text, timeoutMs, approvals }) {
   const parsed = parseCommandLine(text)
   if (parsed === undefined) return undefined
   const deadline = Date.now() + timeoutMs
@@ -35,7 +35,7 @@ export async function runIfCommand(ctx, api, { sessionId, text, timeoutMs }) {
   const handedWork = execution.result.kind === 'success' && agent.status === 'running'
   const messageId = handedWork ? queuedMessageId(agent.session, execution.commandId) : undefined
   if (messageId === undefined) return { status: 'command', sessionId, command }
-  return { ...(await awaitPromptOutcome(ctx, { sessionId, messageId, timeoutMs: Math.max(0, deadline - Date.now()) })), command }
+  return { ...(await awaitPromptOutcome(ctx, { sessionId, messageId, timeoutMs: Math.max(0, deadline - Date.now()), approvals })), command }
 }
 
 /** Commands and user-invocable skills, each the way the composer's `/` menu offers them. */

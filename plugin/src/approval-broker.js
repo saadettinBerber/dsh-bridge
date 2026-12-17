@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { badRequest, notFound } from './errors.js'
 
+export const APPROVAL_DECISION_ERROR = 'decision must be allow, allowed-once, reject, or rejected'
+
 const BROWSER_OUTCOMES = new Set(['allowed-once', 'rejected', 'cancelled'])
-const DECISIONS = {
-  allow: 'allowed-once',
-  'allowed-once': 'allowed-once',
-  reject: 'rejected',
-  rejected: 'rejected',
+const DECISIONS = new Map([
+  ['allow', 'allowed-once'],
+  ['allowed-once', 'allowed-once'],
+  ['reject', 'rejected'],
+  ['rejected', 'rejected'],
+])
+
+export function normalizeApprovalDecision(decision) {
+  return typeof decision === 'string' ? DECISIONS.get(decision) : undefined
 }
 
 /**
@@ -24,19 +30,19 @@ export function createApprovalBroker(ctx) {
 
   function handleRequest(req, next) {
     const sessionId = req?.agent?.session?.id ?? req?.agent?.id
-    // Minimal test contexts (e.g. handlers.test.js) may broadcast session objects to every ctx.on listener.
+    // Pass through unrelated payloads that do not carry a session id and tool name.
     if (!sessionId || typeof req?.toolName !== 'string') {
       return typeof next === 'function' ? next() : 'unavailable'
     }
     if (disposed || req.signal?.aborted) return 'cancelled'
-    const record = {
+    const record = Object.freeze({
       requestId: resolveRequestId(req, pending),
       sessionId,
       toolName: req.toolName,
       callId: req.callId ?? null,
       reason: req.reason ?? null,
       createdAt: new Date().toISOString(),
-    }
+    })
     return raceApproval(pending, listeners, req, next, record)
   }
 
@@ -48,8 +54,8 @@ export function createApprovalBroker(ctx) {
   }
 
   function decide({ sessionId, requestId, decision }) {
-    const outcome = DECISIONS[decision]
-    if (outcome === undefined) throw badRequest('decision must be allow, allowed-once, reject, or rejected', { decision })
+    const outcome = normalizeApprovalDecision(decision)
+    if (outcome === undefined) throw badRequest(APPROVAL_DECISION_ERROR, { decision })
     const entry = selectPending(pending, sessionId, requestId)
     entry.decide(outcome)
     return { sessionId, requestId: entry.record.requestId, outcome }
@@ -91,17 +97,16 @@ function raceApproval(pending, listeners, req, next, record) {
     pending.set(record.requestId, { record, decide: settle })
     req.signal?.addEventListener('abort', onAbort, { once: true })
     notify(listeners, record)
+    if (req.signal?.aborted) settle('cancelled')
 
-    if (typeof next === 'function') {
+    if (!settled && typeof next === 'function') {
       // Ignore 'unavailable' and errors from next() so headless sessions wait for the bridge decision.
       Promise.resolve()
-        .then(() => next())
+        .then(() => (settled ? undefined : next()))
         .then((outcome) => {
           if (BROWSER_OUTCOMES.has(outcome)) settle(outcome)
         }, () => {})
     }
-
-    if (req.signal?.aborted) settle('cancelled')
   })
 }
 

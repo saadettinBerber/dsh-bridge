@@ -24,7 +24,6 @@ export async function runCommand({ command, positionals, options }) {
 }
 
 const COMMANDS = {
-  help: () => usage(),
   health: async ({ client }) => emit(await client.call('health'), printJson),
   sessions: async ({ client, options, json }) => emit(await client.call('sessions', { includeAll: options.all === true }), pick(json, printSessions)),
   workspaces: async ({ client, json }) => emit(await client.call('workspaces'), pick(json, printWorkspaces)),

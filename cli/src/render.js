@@ -58,9 +58,11 @@ export function printSessionPermission({ sessionId, available, permission }) {
 
 export function printApprovals({ items }) {
   if (items.length === 0) return console.log('(no pending approvals)')
-  for (const item of items) {
-    console.log(`${item.requestId}  ${item.toolName}${item.reason ? ` — ${item.reason}` : ''}`)
-  }
+  for (const item of items) console.log(formatPendingApproval(item))
+}
+
+function formatPendingApproval(item) {
+  return `${item.requestId}  ${item.toolName}${item.reason ? ` — ${item.reason}` : ''}`
 }
 
 export function printApprovalDecision({ sessionId, requestId, outcome }) {
@@ -122,7 +124,7 @@ export function printOutcome(outcome) {
 function printWaitingApproval(outcome) {
   console.log(`[waiting_approval] session ${outcome.sessionId}`)
   for (const item of outcome.pendingApprovals ?? []) {
-    console.log(`  ${item.requestId}  ${item.toolName}${item.reason ? ` — ${item.reason}` : ''}`)
+    console.log(`  ${formatPendingApproval(item)}`)
     console.log(`  approve: dshctl approve ${outcome.sessionId} ${item.requestId}`)
     console.log(`  reject: dshctl reject ${outcome.sessionId} ${item.requestId}`)
   }
@@ -135,19 +137,6 @@ function printWaitingApproval(outcome) {
 /** A host command's result never enters the conversation; it is printed here or nowhere. */
 function printCommandResult(command) {
   console.log(`[/${command.name} ${command.kind}]${command.text ? ` ${command.text}` : ''}`)
-}
-
-export function printCommands({ commands, skills }) {
-  console.log('commands (run by the host, never sent to the model):')
-  for (const command of commands) console.log(`  /${command.name}${command.hint ? ` ${command.hint}` : ''}  — ${summary(command.description)}`)
-  console.log('skills (sent as prompt text; the host loads the skill):')
-  for (const skill of skills) console.log(`  /${skill.name}${skill.userOnly ? ' [user-only]' : ''}  — ${summary(skill.description)}`)
-}
-
-/** Skill descriptions run to paragraphs; the full text is in --json. */
-function summary(description) {
-  const firstLine = description.trim().split('\n')[0]
-  return firstLine.length <= DESCRIPTION_WIDTH ? firstLine : `${firstLine.slice(0, DESCRIPTION_WIDTH - 1)}…`
 }
 
 function printDone(outcome) {
@@ -163,18 +152,38 @@ function printIssues(issues) {
   if (!Array.isArray(issues) || issues.length === 0) return
   console.log('[issues]')
   for (const issue of issues) {
-    if (issue.kind === 'tool_error') {
-      const tool = issue.toolName ?? 'tool'
-      const target = issue.target ? ` (${issue.target})` : ''
-      const code = issue.code ?? issue.errorName
-      const label = code ? ` [${code}]` : ''
-      console.log(`  - tool_error ${tool}${target}${label}: ${issue.message}`)
-    } else if (issue.kind === 'approval') {
-      const tool = issue.toolName ?? 'tool'
-      const reason = issue.reason ? `: ${issue.reason}` : ''
-      console.log(`  - approval ${tool} -> ${issue.outcome}${reason}`)
-    }
+    const line = formatIssue(issue)
+    if (line !== undefined) console.log(`  - ${line}`)
   }
+}
+
+function formatIssue(issue) {
+  if (issue.kind === 'tool_error') {
+    const tool = issue.toolName ?? 'tool'
+    const target = issue.target ? ` (${issue.target})` : ''
+    const code = issue.code ?? issue.errorName
+    const label = code ? ` [${code}]` : ''
+    return `tool_error ${tool}${target}${label}: ${issue.message}`
+  }
+  if (issue.kind === 'approval') {
+    const tool = issue.toolName ?? 'tool'
+    const reason = issue.reason ? `: ${issue.reason}` : ''
+    return `approval ${tool} -> ${issue.outcome}${reason}`
+  }
+  return undefined
+}
+
+export function printCommands({ commands, skills }) {
+  console.log('commands (run by the host, never sent to the model):')
+  for (const command of commands) console.log(`  /${command.name}${command.hint ? ` ${command.hint}` : ''}  — ${summary(command.description)}`)
+  console.log('skills (sent as prompt text; the host loads the skill):')
+  for (const skill of skills) console.log(`  /${skill.name}${skill.userOnly ? ' [user-only]' : ''}  — ${summary(skill.description)}`)
+}
+
+/** Skill descriptions run to paragraphs; the full text is in --json. */
+function summary(description) {
+  const firstLine = description.trim().split('\n')[0]
+  return firstLine.length <= DESCRIPTION_WIDTH ? firstLine : `${firstLine.slice(0, DESCRIPTION_WIDTH - 1)}…`
 }
 
 export function printTranscript({ items, hasMore, title }) {
