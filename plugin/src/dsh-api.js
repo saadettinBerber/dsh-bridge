@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { BridgeError, fromRemoteError, modelUnavailable, notReady } from './errors.js'
+import { BridgeError, fromRemoteError, modelUnavailable, notReady, permissionUnavailable } from './errors.js'
 
 /**
  * The only module that speaks the dsh 0.2 Host API. `ctx.sessionController`,
@@ -30,6 +30,9 @@ export function createDshApi(ctx) {
     listCommands: (agent) => ctx.commands.list(agent),
     executeCommand: (agent, line, timeoutMs) => remote(() => ctx.commands.execute(agent, line, [], callSignal(timeoutMs))),
     modelCatalog: () => remote(() => requireModelCatalog(ctx.sessionController).modelCatalog()),
+    permissionCatalog: () => ctx.get?.('permissionPresets')?.catalog?.(),
+    currentSessionPermission: (sessionId) => currentSessionPermission(ctx, sessionId),
+    selectSessionPermission: (sessionId, preset, options) => selectSessionPermission(ctx, sessionId, preset, options),
     knowledge: () => ctx.get('knowledge'),
     listSkills: (sessionId) => remote(() => ctx.sessionSkillCatalog.list({ sessionId }, callSignal())).then((value) => value.skills),
   }
@@ -80,6 +83,41 @@ async function selectSessionModel(ctx, sessionId, requested) {
     await ctx.sessions.flush(agent.session)
     return selected
   })
+}
+
+async function currentSessionPermission(ctx, sessionId) {
+  const svc = ctx.get?.('permissionPresets')
+  if (typeof svc?.current !== 'function') return null
+  const agent = await resolveAgent(ctx.sessionController, sessionId)
+  return svc.current(agent.session)
+}
+
+async function selectSessionPermission(ctx, sessionId, preset, { live = false } = {}) {
+  const svc = requirePermissionPresets(ctx)
+  if (!svc.names.includes(preset)) {
+    throw permissionUnavailable(`unknown permission preset "${preset}" (available: ${svc.names.join(', ')})`)
+  }
+  const agent = await resolveAgent(ctx.sessionController, sessionId)
+  if (live) await applyLivePermission(ctx, svc, agent, preset)
+  else await svc.set(agent.session, preset)
+  await ctx.sessions.flush(agent.session)
+  return typeof svc.current === 'function' ? svc.current(agent.session) : preset
+}
+
+function requirePermissionPresets(ctx) {
+  const svc = ctx.get?.('permissionPresets')
+  if (typeof svc?.set !== 'function' || !Array.isArray(svc?.names)) {
+    throw notReady('session permission presets are unavailable')
+  }
+  return svc
+}
+
+function applyLivePermission(ctx, svc, agent, preset) {
+  const approval = ctx.get?.('approval')
+  if (typeof svc.apply === 'function' && typeof approval?.setPolicy === 'function') {
+    return svc.apply(agent.session, preset, (policy) => approval.setPolicy(agent, policy))
+  }
+  return svc.set(agent.session, preset)
 }
 
 /** The same resolve-or-resume the web gateway does before a Remote that takes an Agent; failures come back as a value, not thrown. */

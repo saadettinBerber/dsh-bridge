@@ -16,6 +16,14 @@ const MODELS = {
   ],
 }
 const SOURCES = { installed: true, sources: [{ name: 'clean-code', technology: 'WeKnora' }] }
+const PERMISSIONS = {
+  available: true,
+  defaultPreset: 'default',
+  options: [
+    { value: 'default', name: 'Default', description: 'Ask before running tools' },
+    { value: 'full-access', name: 'Full Access' },
+  ],
+}
 
 /** Fake bridge: records each request and answers the catalog routes; nothing else exists here. */
 async function fakeBridge(t, answers) {
@@ -33,7 +41,7 @@ async function fakeBridge(t, answers) {
   return { requests, run }
 }
 
-const ANSWERS = { '/bridge/models': MODELS, '/bridge/knowledge/sources': SOURCES }
+const ANSWERS = { '/bridge/models': MODELS, '/bridge/knowledge/sources': SOURCES, '/bridge/permissions': PERMISSIONS }
 
 test('models asks the models route and prints the default, providers, models and efforts', async (t) => {
   const { requests, run } = await fakeBridge(t, ANSWERS)
@@ -74,4 +82,23 @@ test('knowledge-sources tells a profile without dsh-rag from one with no source'
   assert.match(await absent.run('knowledge-sources'), /dsh-rag is not installed/)
   const empty = await fakeBridge(t, { '/bridge/knowledge/sources': { installed: true, sources: [] } })
   assert.match(await empty.run('knowledge-sources'), /dsh-rag has no source/)
+})
+
+test('permissions asks the permissions route and prints default preset and options', async (t) => {
+  const { requests, run } = await fakeBridge(t, ANSWERS)
+  const text = await run('permissions')
+  assert.deepEqual(requests, [{ path: '/bridge/permissions', body: {} }])
+  assert.match(text, /default: default/)
+  assert.match(text, /default {2}Default — Ask before running tools/)
+  assert.match(text, /full-access {2}Full Access/)
+})
+
+test('permissions --json prints the bridge answer unchanged', async (t) => {
+  const { run } = await fakeBridge(t, ANSWERS)
+  assert.deepEqual(JSON.parse(await run('permissions', '--json')), PERMISSIONS)
+})
+
+test('permissions reports when permission presets are unavailable', async (t) => {
+  const { run } = await fakeBridge(t, { '/bridge/permissions': { available: false, defaultPreset: null, options: [] } })
+  assert.match(await run('permissions'), /unavailable/i)
 })

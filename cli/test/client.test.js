@@ -133,3 +133,45 @@ async function startPurgeBridge(t, { sessions, workspaces }) {
     env: { ...process.env, DSH_BRIDGE_URL: `http://127.0.0.1:${server.address().port}`, DSH_BRIDGE_TOKEN: 'test-only' },
   }
 }
+
+test('CLI forwards --permission on new and send and handles permission query/set', async (t) => {
+  const requests = []
+  const server = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks))
+    requests.push({ path: request.url, body })
+    if (request.url === '/bridge/session/create') return response.end(JSON.stringify({ sessionId: 's-1', permission: 'auto-edit' }))
+    if (request.url === '/bridge/session/send') return response.end(JSON.stringify({ status: 'done', sessionId: 's-1', turn: 1, reason: { kind: 'completed' }, answer: 'ok', fromSeq: 0, endSeq: 1 }))
+    if (request.url === '/bridge/session/permission') {
+      if (body.permission !== undefined) return response.end(JSON.stringify({ sessionId: body.sessionId, permission: body.permission }))
+      return response.end(JSON.stringify({ sessionId: body.sessionId, available: true, permission: 'default', defaultPreset: 'default', options: [] }))
+    }
+    response.end(JSON.stringify({}))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const env = { ...process.env, DSH_BRIDGE_URL: `http://127.0.0.1:${server.address().port}`, DSH_BRIDGE_TOKEN: 'test-only' }
+  const cli = fileURLToPath(new URL('../dshctl.js', import.meta.url))
+
+  await exec(process.execPath, [cli, 'new', '--cwd', '/tmp/p', '--permission', 'auto-edit'], { env })
+  await exec(process.execPath, [cli, 'send', 's-1', 'hello', '--permission', 'full-access'], { env })
+  const queried = (await exec(process.execPath, [cli, 'permission', 's-1'], { env })).stdout
+  const updated = (await exec(process.execPath, [cli, 'permission', 's-1', 'auto-edit'], { env })).stdout
+  const queriedJson = JSON.parse((await exec(process.execPath, [cli, 'permission', 's-1', '--json'], { env })).stdout)
+
+  assert.equal(requests[0].path, '/bridge/session/create')
+  assert.equal(requests[0].body.permission, 'auto-edit')
+  assert.equal(requests[1].path, '/bridge/session/send')
+  assert.equal(requests[1].body.permission, 'full-access')
+  assert.deepEqual(requests[2], { path: '/bridge/session/permission', body: { sessionId: 's-1' } })
+  assert.deepEqual(requests[3], { path: '/bridge/session/permission', body: { sessionId: 's-1', permission: 'auto-edit' } })
+  assert.match(queried, /s-1: default/)
+  assert.match(updated, /s-1: auto-edit/)
+  assert.equal(queriedJson.permission, 'default')
+
+  const { stdout: helpText } = await exec(process.execPath, [cli, '--help'])
+  assert.match(helpText, /dshctl permissions/)
+  assert.match(helpText, /dshctl permission <id> \[preset\]/)
+  assert.match(helpText, /--permission <preset>/)
+})
