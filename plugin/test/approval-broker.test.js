@@ -74,6 +74,28 @@ test('browser next() decision settles the race cleanly and notifies listeners', 
   }
 })
 
+test('bridge decision settles once even when browser next() resolves later', async (t) => {
+  const { ctx, state, requestApproval } = runtime()
+  const broker = createApprovalBroker(ctx)
+  t.after(() => broker.dispose())
+  const { sessionId } = await ctx.sessionController.create({})
+  const changeCounts = []
+  broker.onChange(() => changeCounts.push(broker.list(sessionId).length))
+  let resolveBrowser
+  state.browserApproval = () => new Promise((resolve) => { resolveBrowser = resolve })
+
+  const pendingOutcome = requestApproval(sessionId, { toolName: 'bash', callId: 'c-race' })
+  await nextMicrotask()
+  const decided = broker.decide({ sessionId, decision: 'allow' })
+  assert.equal(await pendingOutcome, 'allowed-once')
+  assert.equal(decided.outcome, 'allowed-once')
+
+  resolveBrowser('rejected')
+  await nextMicrotask()
+  assert.deepEqual(changeCounts, [1, 0])
+  assert.throws(() => broker.decide({ sessionId, decision: 'reject' }), { name: 'BridgeError', status: 404, code: 'not-found' })
+})
+
 test('decide auto-selects single pending request and rejects missing, invalid, or ambiguous requests', async (t) => {
   const { ctx, requestApproval } = runtime()
   const broker = createApprovalBroker(ctx)

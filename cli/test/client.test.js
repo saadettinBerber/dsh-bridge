@@ -143,7 +143,7 @@ test('CLI exits 4 on waiting_approval and renders pending approvals and [issues]
     { kind: 'tool_error', seq: 2, toolName: 'read', target: 'secret.txt', code: 'EACCES', message: 'sandbox denied' },
     { kind: 'approval', seq: 4, requestId: 'req-0', toolName: 'write', outcome: 'rejected', reason: 'no writes' },
   ]
-  const { cli, env } = await startBridge(t, ({ path, body }) => {
+  const { cli, env, requests } = await startBridge(t, ({ path, body }) => {
     if (path === '/bridge/session/send' && body.text === 'wait-approval') {
       return {
         status: 'waiting_approval',
@@ -193,6 +193,7 @@ test('CLI exits 4 on waiting_approval and renders pending approvals and [issues]
       return true
     },
   )
+  assert.equal(requests.length, 1, 'settle stops polling immediately on waiting_approval')
 
   const doneOut = (await exec(process.execPath, [cli, 'send', 's-1', 'done-with-issues'], { env })).stdout
   assert.match(doneOut, /finished with warnings/)

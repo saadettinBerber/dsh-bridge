@@ -164,7 +164,7 @@ test('purging the last session of a workspace removes that workspace entry while
   assert.equal(existsSync(projectDir), true)
 })
 
-test('purge never removes defaultWorkspaceId or unrelated empty workspaces, even when explicitly targeted', () => {
+test('purge never removes defaultWorkspaceId (even when explicitly targeted) or untargeted empty workspaces', () => {
   mkdirSync(join(home, 'sessions', '--def--', 'session-old'), { recursive: true })
   writeWorkspaceStore({
     defaultWorkspaceId: 'ws-default',
@@ -297,4 +297,22 @@ test('purgePlan aborts when a targeted workspace gained an unarchived session on
   assert.throws(() => purgePlan(home, plan, { workspaceIds: ['ws-race'] }), /session-kept.*nothing was deleted/)
   assert.equal(existsSync(join(home, 'sessions', '--race--', 'session-old')), true)
   assert.ok(readJson(join(home, 'storages', 'workspace.json')).tables.workspaces['ws-race'])
+})
+
+test('purgePlan removes a targeted workspace holding an archived root and its unarchived subagents', () => {
+  for (const id of ['session-old', 'child', 'grandchild']) mkdirSync(join(home, 'sessions', '--sub--', id), { recursive: true })
+  writeWorkspaceStore({
+    workspaceIds: ['ws-sub'],
+    archivedSessionIds: ['session-old'],
+    workspaces: {
+      'ws-sub': { path: join(home, 'sub'), title: 'sub', sessionIds: ['session-old', 'child', 'grandchild'] },
+    },
+  })
+  const plan = planPurge(ROWS, { ids: ['session-old'], allArchived: false })
+
+  const result = purgePlan(home, plan, { workspaceIds: ['ws-sub'] })
+
+  assert.deepEqual(result.removedWorkspaceIds, ['ws-sub'])
+  assert.equal(result.deletedLogs.length, 3)
+  assert.equal(readJson(join(home, 'storages', 'workspace.json')).tables.workspaces['ws-sub'], undefined)
 })
