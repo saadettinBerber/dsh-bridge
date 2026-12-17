@@ -34,6 +34,10 @@ export function modelUnavailable(message) {
   return new BridgeError(message, { status: 422, code: 'model-unavailable' })
 }
 
+export function permissionUnavailable(message) {
+  return new BridgeError(message, { status: 422, code: 'permission-unavailable' })
+}
+
 /**
  * Typert marks its failures structurally (`isDSHRemoteError` plus a string code such as
  * `session/not-found`); anything without that marker is returned unchanged and ends up a 500.

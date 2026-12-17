@@ -42,6 +42,20 @@ export function printKnowledgeSources({ installed, sources }) {
   for (const source of sources) console.log(`${source.name}  ${source.technology}`)
 }
 
+export function printPermissions({ available, defaultPreset, options }) {
+  if (!available) return console.log('permission presets are unavailable in this dsh profile')
+  console.log(`default: ${defaultPreset ?? 'none'}`)
+  if (options.length === 0) return console.log('(no permission presets)')
+  for (const option of options) {
+    console.log(`  ${option.value}  ${option.name}${option.description ? ` — ${option.description}` : ''}`)
+  }
+}
+
+export function printSessionPermission({ sessionId, available, permission }) {
+  if (available === false) return console.log(`${sessionId}: permission presets are unavailable`)
+  console.log(`${sessionId}: ${permission}`)
+}
+
 export function printPurge({ dryRun, plan, deleted, server }) {
   if (plan.length === 0) return console.log('nothing to purge: no matching archived session')
   const subagents = plan.reduce((count, entry) => count + entry.subagents.length, 0)

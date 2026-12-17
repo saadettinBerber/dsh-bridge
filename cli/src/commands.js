@@ -4,7 +4,7 @@ import { integerOption } from './args.js'
 import { createClient, DEFAULT_BASE_URL } from './client.js'
 import { planPurge, purgePlan, requireNoRunningTurns } from './purge.js'
 import { describeServer, locateServer, restartServer, startServer, stopServer } from './server.js'
-import { printCommands, printJson, printKnowledgeSources, printModels, printOutcome, printPresets, printPrunedWorkspaces, printPurge, printServer, printSessions, printStatus, printTranscript, printWorkspaces } from './render.js'
+import { printCommands, printJson, printKnowledgeSources, printModels, printOutcome, printPermissions, printPresets, printPrunedWorkspaces, printPurge, printServer, printSessionPermission, printSessions, printStatus, printTranscript, printWorkspaces } from './render.js'
 
 const EXIT_OK = 0
 const EXIT_TURN_ABNORMAL = 2
@@ -29,11 +29,13 @@ const COMMANDS = {
   workspaces: async ({ client, json }) => emit(await client.call('workspaces'), pick(json, printWorkspaces)),
   presets: async ({ client, json }) => emit(await client.call('presets'), pick(json, printPresets)),
   models: async ({ client, json }) => emit(await client.call('models'), pick(json, printModels)),
+  permissions: async ({ client, json }) => emit(await client.call('permissions'), pick(json, printPermissions)),
   'knowledge-sources': async ({ client, json }) => emit(await client.call('knowledge/sources'), pick(json, printKnowledgeSources)),
   new: createSession,
   send: sendTask,
   wait: waitTask,
   read: readSession,
+  permission: sessionPermission,
   status: async ({ client, positionals, json }) => emit(await client.call('session/status', { sessionId: requireId(positionals) }), pick(json, printStatus)),
   cancel: async ({ client, positionals }) => emit(await client.call('session/cancel', { sessionId: requireId(positionals) }), printJson),
   commands: async ({ client, positionals, json }) => emit(await client.call('session/commands', { sessionId: requireId(positionals) }), pick(json, printCommands)),
@@ -48,6 +50,7 @@ async function createSession({ client, options, json }) {
   const body = {
     cwd: stringOption(options, 'cwd'), workspaceId: stringOption(options, 'workspace'), agentPreset: stringOption(options, 'preset'),
     provider: stringOption(options, 'provider'), model: stringOption(options, 'model'), reasoningEffort: stringOption(options, 'effort'),
+    permission: stringOption(options, 'permission'),
   }
   if (body.cwd === undefined && body.workspaceId === undefined) throw new Error('new needs --cwd <dir> or --workspace <id>')
   const created = await client.call('session/create', body)
@@ -59,8 +62,18 @@ async function sendTask({ client, positionals, options, json }) {
   const text = readText(positionals[1])
   const deadline = Date.now() + integerOption(options, 'timeout', DEFAULT_TOTAL_TIMEOUT_S) * SECOND_MS
   const mode = options.steer === true ? 'steer' : 'queue'
-  const first = await client.call('session/send', { sessionId, text, mode, waitMs: chunkUntil(deadline) }, chunkUntil(deadline))
+  const permission = stringOption(options, 'permission')
+  const first = await client.call('session/send', { sessionId, text, mode, permission, waitMs: chunkUntil(deadline) }, chunkUntil(deadline))
   return settle(client, first, deadline, json)
+}
+
+async function sessionPermission({ client, positionals, json }) {
+  const sessionId = requireId(positionals)
+  const preset = positionals[1]
+  if (preset !== undefined && !preset.trim()) throw new Error('permission preset must be a non-empty string')
+  const body = preset === undefined ? { sessionId } : { sessionId, permission: preset }
+  const result = await client.call('session/permission', body)
+  return emit(result, pick(json, printSessionPermission))
 }
 
 async function waitTask({ client, positionals, options, json }) {
@@ -167,15 +180,17 @@ function usage() {
   dshctl workspace-prune [--dry-run]     unregister every workspace with no session at all; directories stay
   dshctl presets                         list agent presets usable with new --preset
   dshctl models                          providers, models, efforts and the default a new session inherits (no keys)
+  dshctl permissions                     permission presets usable with new --permission, send --permission and permission
   dshctl knowledge-sources               dsh-rag sources by name and technology; says when dsh-rag is not installed
   dshctl new --cwd <dir> [--preset <id>] create a session (visible in the sidebar), prints its id
-              [--provider <id> --model <id>] [--effort <id>]
-                                         select this session's model without changing the profile default
-  dshctl send <id> "<task>" [--steer] [--timeout <s>]
+              [--provider <id> --model <id>] [--effort <id>] [--permission <preset>]
+                                         select this session's model and permission without changing profile defaults
+  dshctl send <id> "<task>" [--steer] [--permission <preset>] [--timeout <s>]
                                          send a task and block until the turn ends ("-" reads stdin);
                                          "/name args" runs a host command when the session has one, as the web UI does
   dshctl wait <id> [--rpc <rpcId> | --message <messageId>] [--after <seq>] [--timeout <s>]
                                          resume waiting for a turn that outlived a previous timeout
+  dshctl permission <id> [preset]        show or change a session's permission preset
   dshctl commands <id>                   slash commands and user-invocable skills this session offers
   dshctl read <id> [--max <n>] [--chars <n>] [--raw]
                                          print the conversation transcript

@@ -1,6 +1,6 @@
 import { badRequest } from './errors.js'
 
-const STRINGS = ['cwd', 'workspaceId', 'agentPreset', 'provider', 'model', 'reasoningEffort', 'sessionId', 'path', 'rpcId', 'messageId']
+const STRINGS = ['cwd', 'workspaceId', 'agentPreset', 'provider', 'model', 'reasoningEffort', 'sessionId', 'path', 'rpcId', 'messageId', 'permission']
 const BOOLEANS = ['includeAll', 'stop', 'removeWorkspace', 'dryRun', 'raw']
 const INTEGERS = ['waitMs', 'maxMessages', 'maxChars', 'afterSeq']
 

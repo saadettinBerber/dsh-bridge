@@ -4,6 +4,7 @@ import { badRequest, BridgeError, notFound, sessionBusy } from './errors.js'
 import { createDshApi } from './dsh-api.js'
 import { describeKnowledgeSources } from './knowledge-sources.js'
 import { describeModels } from './model-catalog.js'
+import { describePermissions } from './permission-catalog.js'
 import { listCommands, runIfCommand } from './slash-command.js'
 import { toLiveItems, toTranscript } from './transcript.js'
 import { awaitEventsAfter, awaitPromptOutcome, awaitTurnEndAfter, liveStatus, openTurnStartSeq } from './turn-waiter.js'
@@ -25,8 +26,10 @@ export function createHandlers(ctx, options) {
     'workspace/prune': (body) => metadata(() => pruneEmptyWorkspaces(api, body)),
     presets: () => api.presetRoster(),
     models: () => describeModels(api),
+    permissions: () => describePermissions(api),
     'knowledge/sources': () => describeKnowledgeSources(api),
     'session/create': (body) => metadata(() => createSession(api, body)),
+    'session/permission': (body) => metadata(() => handleSessionPermission(api, body)),
     'session/send': async (body) => {
       const id = requireSessionId(body)
       if (writers.has(id) || (body.mode !== 'steer' && liveStatus(ctx, id).running)) throw sessionBusy()
@@ -102,7 +105,12 @@ async function createSession(api, body) {
       ...(body.reasoningEffort === undefined ? {} : { reasoningEffort: body.reasoningEffort }),
     }
     const selected = await api.selectSessionModel(created.sessionId, requested)
-    return { ...created, agentPreset: created.agentPreset ?? null, workspaceId: workspaceId ?? null, ...selected }
+    if (body.permission !== undefined) await api.selectSessionPermission(created.sessionId, body.permission, { live: false })
+    const permission = await api.currentSessionPermission(created.sessionId)
+    return {
+      ...created, agentPreset: created.agentPreset ?? null, workspaceId: workspaceId ?? null,
+      ...selected, ...(permission === null ? {} : { permission }),
+    }
   } catch (error) {
     // DSH has no hard delete; failed creations become archived, never active or selectable.
     const sessionId = created?.sessionId ?? error.details?.sessionId
@@ -149,10 +157,21 @@ async function removeWorkspaceIfUnused(api, workspaceId, sessionId) {
   return true
 }
 
+async function handleSessionPermission(api, body) {
+  const sessionId = requireSessionId(body)
+  if (body.permission === undefined) {
+    const permission = await api.currentSessionPermission(sessionId)
+    return { sessionId, ...describePermissions(api), permission }
+  }
+  const permission = await api.selectSessionPermission(sessionId, body.permission, { live: true })
+  return { sessionId, permission }
+}
+
 /** A line the web composer would run as a host command runs as one here too; everything else, skills included, is a prompt. */
 async function sendPrompt(ctx, api, body, waitMs) {
   const sessionId = requireSessionId(body)
   if (typeof body.text !== 'string' || body.text.trim() === '') throw badRequest('text is required')
+  if (body.permission !== undefined) await api.selectSessionPermission(sessionId, body.permission, { live: true })
   const command = await runIfCommand(ctx, api, { sessionId, text: body.text, timeoutMs: waitMs })
   if (command !== undefined) return command
   const mode = body.mode === 'steer' ? 'steer' : 'queue'
