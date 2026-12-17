@@ -271,7 +271,7 @@ test('session/send returns waiting_approval with issues; session/approvals and s
   session.append('approval/decided', { id: 'ask-route-1', outcome: 'allowed-once' })
 
   const waitPromise = call('session/wait', { sessionId, rpcId: sent.body.rpcId, waitMs: 500 })
-  setTimeout(() => finishTurn(sessionId), 5)
+  queueMicrotask(() => finishTurn(sessionId))
   const done = await waitPromise
   assert.equal(done.status, 200)
   assert.equal(done.body.status, 'done')
@@ -279,13 +279,53 @@ test('session/send returns waiting_approval with issues; session/approvals and s
   assert.equal(done.body.issues[0].toolName, 'read')
 })
 
+test('slash-command turns return waiting_approval when a command-triggered turn hits a pending approval', async () => {
+  const { ctx, call, requestApproval } = setup({ maxPollMs: 500 })
+  const { sessionId } = (await call('session/create')).body
+  let approvalPromise
+  ctx.commands = {
+    find: (_agent, name) => (name === 'plan' ? { name: 'plan', input: { hint: '<task>' } } : undefined),
+    execute: async (agent) => {
+      agent.status = 'running'
+      agent.session.append('command/run', { commandId: 'cmd-1' })
+      agent.session.append('agent/inbox/spliced', { inserted: [{ id: 'msg-cmd-1', role: 'user' }] })
+      agent.session.append('command/done', { commandId: 'cmd-1' })
+      agent.session.append('turn/start', { turn: 1 })
+      agent.session.append('user/message', { id: 'msg-cmd-1', content: [] })
+      agent.session.append('approval/asked', { id: 'ask-cmd-1', toolName: 'bash', callId: 'c1', reason: 'plan needs shell' })
+      approvalPromise = requestApproval(agent.id, { toolName: 'bash', callId: 'c1', reason: 'plan needs shell' })
+      return { commandId: 'cmd-1', result: { kind: 'success', text: 'Plan started' } }
+    },
+  }
+
+  const sent = await call('session/send', { sessionId, text: '/plan deploy', waitMs: 500 })
+
+  assert.equal(sent.status, 200)
+  assert.equal(sent.body.status, 'waiting_approval')
+  assert.equal(sent.body.messageId, 'msg-cmd-1')
+  assert.deepEqual(sent.body.command, { name: 'plan', commandId: 'cmd-1', kind: 'success', text: 'Plan started' })
+  assert.equal(sent.body.pendingApprovals.length, 1)
+  assert.equal(sent.body.pendingApprovals[0].requestId, 'ask-cmd-1')
+
+  const decided = await call('session/approval/decide', { sessionId, requestId: 'ask-cmd-1', decision: 'allowed-once' })
+  assert.equal(decided.status, 200)
+  assert.equal(await approvalPromise, 'allowed-once')
+})
+
 test('session/approval/decide validates requestId, decision, and session existence', async () => {
   const { call } = setup()
   const { sessionId } = (await call('session/create')).body
 
-  assert.equal((await call('session/approval/decide', { sessionId, decision: 'allow', requestId: '' })).status, 400)
-  assert.equal((await call('session/approval/decide', { sessionId, decision: 'always' })).status, 400)
-  assert.equal((await call('session/approval/decide', { sessionId })).status, 400)
-  assert.equal((await call('session/approval/decide', { sessionId: 'missing', decision: 'allow' })).status, 404)
-  assert.equal((await call('session/approvals', { sessionId: 'missing' })).status, 404)
+  for (const [label, route, body, status, code] of [
+    ['blank requestId', 'session/approval/decide', { sessionId, decision: 'allow', requestId: '' }, 400, 'bad-request'],
+    ['unknown decision', 'session/approval/decide', { sessionId, decision: 'always' }, 400, 'bad-request'],
+    ['prototype decision key', 'session/approval/decide', { sessionId, decision: 'toString' }, 400, 'bad-request'],
+    ['missing decision', 'session/approval/decide', { sessionId }, 400, 'bad-request'],
+    ['unknown session on decide', 'session/approval/decide', { sessionId: 'missing', decision: 'allow' }, 404, 'session-not-found'],
+    ['unknown session on approvals', 'session/approvals', { sessionId: 'missing' }, 404, 'session-not-found'],
+  ]) {
+    const response = await call(route, body)
+    assert.equal(response.status, status, label)
+    assert.equal(response.body.error.code, code, label)
+  }
 })

@@ -135,12 +135,15 @@ test('summarizeTurnIssues records rejected, cancelled and unavailable approvals,
     { type: 'approval/decided', seq: 2, data: { id: 'a1', outcome: 'allowed-once' } },
     { type: 'approval/asked', seq: 3, data: { id: 'a2', toolName: 'bash', callId: 'c2', reason: 'run rm' } },
     { type: 'approval/decided', seq: 4, data: { id: 'a2', outcome: 'rejected' } },
-    { type: 'approval/asked', seq: 5, data: { id: 'a3', toolName: 'write', callId: 'c3' } },
-    { type: 'approval/decided', seq: 6, data: { id: 'a3', outcome: 'unavailable' } },
+    { type: 'approval/asked', seq: 5, data: { id: 'a3', toolName: 'edit', callId: 'c3', reason: 'aborted by user' } },
+    { type: 'approval/decided', seq: 6, data: { id: 'a3', outcome: 'cancelled' } },
+    { type: 'approval/asked', seq: 7, data: { id: 'a4', toolName: 'write', callId: 'c4' } },
+    { type: 'approval/decided', seq: 8, data: { id: 'a4', outcome: 'unavailable' } },
   ]
   assert.deepEqual(summarizeTurnIssues(events, 0), [
     { kind: 'approval', seq: 4, requestId: 'a2', toolName: 'bash', callId: 'c2', outcome: 'rejected', reason: 'run rm' },
-    { kind: 'approval', seq: 6, requestId: 'a3', toolName: 'write', callId: 'c3', outcome: 'unavailable' },
+    { kind: 'approval', seq: 6, requestId: 'a3', toolName: 'edit', callId: 'c3', outcome: 'cancelled', reason: 'aborted by user' },
+    { kind: 'approval', seq: 8, requestId: 'a4', toolName: 'write', callId: 'c4', outcome: 'unavailable' },
   ])
 })
 

@@ -3,9 +3,10 @@ import { test } from 'node:test'
 import { createApprovalBroker } from '../src/approval-broker.js'
 import { runtime } from './helpers/runtime.js'
 
-test('headless mode ignores unavailable and rejecting next() and settles on bridge decision', async () => {
+test('headless mode ignores unavailable next(), exposes cloned metadata, and settles on bridge decision', async (t) => {
   const { ctx, requestApproval, unload, liveEffects } = runtime()
   const broker = createApprovalBroker(ctx)
+  t.after(() => broker.dispose())
   const { sessionId } = await ctx.sessionController.create({})
   const session = ctx.sessions.get(sessionId)
 
@@ -27,44 +28,56 @@ test('headless mode ignores unavailable and rejecting next() and settles on brid
   assert.equal(await pendingOutcome, 'allowed-once')
   assert.deepEqual(broker.list(sessionId), [])
 
-  // Next rejecting should also be ignored so headless wait continues.
-  const { ctx: rejectCtx, requestApproval: requestWithFailingNext } = runtime()
-  const rejectBroker = createApprovalBroker(rejectCtx)
-  const created = await rejectCtx.sessionController.create({})
-  const failingNextPromise = rejectCtx.on('approval/request', () => Promise.reject(new Error('no browser')))
-  assert.equal(typeof failingNextPromise, 'function')
-  const secondOutcome = requestWithFailingNext(created.sessionId, { toolName: 'write', reason: 'edit file' })
-  const [onlyPending] = rejectBroker.list(created.sessionId)
-  const rejected = rejectBroker.decide({ sessionId: created.sessionId, decision: 'reject' })
-  assert.equal(rejected.outcome, 'rejected')
-  assert.equal(rejected.requestId, onlyPending.requestId)
-  assert.equal(await secondOutcome, 'rejected')
-
   unload()
   assert.equal(liveEffects(), 0)
+})
+
+test('headless mode ignores a rejecting downstream next() and settles on bridge decision', async (t) => {
+  const { ctx, requestApproval } = runtime()
+  const broker = createApprovalBroker(ctx)
+  t.after(() => broker.dispose())
+  const { sessionId } = await ctx.sessionController.create({})
+  const unlistenFailing = ctx.on('approval/request', () => Promise.reject(new Error('no browser')))
+  t.after(() => unlistenFailing())
+
+  const pendingOutcome = requestApproval(sessionId, { toolName: 'write', reason: 'edit file' })
+  const [onlyPending] = broker.list(sessionId)
+  const rejected = broker.decide({ sessionId, decision: 'reject' })
+
+  assert.equal(rejected.outcome, 'rejected')
+  assert.equal(rejected.requestId, onlyPending.requestId)
+  assert.equal(await pendingOutcome, 'rejected')
 })
 
 test('browser next() decision settles the race cleanly and notifies listeners', async () => {
   for (const browserOutcome of ['allowed-once', 'rejected', 'cancelled']) {
     const { ctx, state, requestApproval } = runtime()
     const broker = createApprovalBroker(ctx)
-    const { sessionId } = await ctx.sessionController.create({})
-    const events = []
-    const unsubscribe = broker.onChange(() => events.push(broker.list(sessionId).length))
-    state.browserApproval = () => new Promise((resolve) => setTimeout(() => resolve(browserOutcome), 5))
+    try {
+      const { sessionId } = await ctx.sessionController.create({})
+      const events = []
+      const unsubscribe = broker.onChange(() => events.push(broker.list(sessionId).length))
+      let resolveBrowser
+      state.browserApproval = () => new Promise((resolve) => { resolveBrowser = resolve })
 
-    const outcome = await requestApproval(sessionId, { toolName: 'bash', callId: 'c-browser' })
-    assert.equal(outcome, browserOutcome)
-    assert.deepEqual(broker.list(sessionId), [])
-    assert.deepEqual(events, [1, 0])
-    unsubscribe()
-    broker.dispose()
+      const pendingOutcome = requestApproval(sessionId, { toolName: 'bash', callId: 'c-browser' })
+      await nextMicrotask()
+      resolveBrowser(browserOutcome)
+
+      assert.equal(await pendingOutcome, browserOutcome, browserOutcome)
+      assert.deepEqual(broker.list(sessionId), [], browserOutcome)
+      assert.deepEqual(events, [1, 0], browserOutcome)
+      unsubscribe()
+    } finally {
+      broker.dispose()
+    }
   }
 })
 
-test('decide auto-selects single pending request and rejects missing or ambiguous requests', async () => {
+test('decide auto-selects single pending request and rejects missing, invalid, or ambiguous requests', async (t) => {
   const { ctx, requestApproval } = runtime()
   const broker = createApprovalBroker(ctx)
+  t.after(() => broker.dispose())
   const { sessionId } = await ctx.sessionController.create({})
   const other = await ctx.sessionController.create({})
 
@@ -87,12 +100,29 @@ test('decide auto-selects single pending request and rejects missing or ambiguou
   const auto = broker.decide({ sessionId, decision: 'rejected' })
   assert.equal(auto.requestId, pending[1].requestId)
   assert.equal(await p2, 'rejected')
-  broker.dispose()
 })
 
-test('abort signal and plugin unload settle pending approvals with cancelled and clean up effects', async () => {
-  const { ctx, requestApproval, unload, liveEffects } = runtime()
+test('decide rejects Object.prototype keys like toString with 400 bad-request', async (t) => {
+  const { ctx, requestApproval } = runtime()
   const broker = createApprovalBroker(ctx)
+  t.after(() => broker.dispose())
+  const { sessionId } = await ctx.sessionController.create({})
+  const pending = requestApproval(sessionId, { toolName: 'bash', callId: 'c1' })
+
+  assert.throws(
+    () => broker.decide({ sessionId, decision: 'toString' }),
+    { name: 'BridgeError', status: 400, code: 'bad-request' },
+  )
+  assert.equal(broker.list(sessionId).length, 1)
+
+  broker.dispose()
+  assert.equal(await pending, 'cancelled')
+})
+
+test('already-aborted and in-flight abort signals settle pending approvals with cancelled', async (t) => {
+  const { ctx, requestApproval } = runtime()
+  const broker = createApprovalBroker(ctx)
+  t.after(() => broker.dispose())
   const { sessionId } = await ctx.sessionController.create({})
 
   const alreadyAborted = new AbortController()
@@ -106,17 +136,57 @@ test('abort signal and plugin unload settle pending approvals with cancelled and
   inFlight.abort()
   assert.equal(await abortedPromise, 'cancelled')
   assert.deepEqual(broker.list(sessionId), [])
+})
+
+test('plugin unload cancels all pending approvals and releases its effect', async (t) => {
+  const { ctx, requestApproval, unload, liveEffects } = runtime()
+  const broker = createApprovalBroker(ctx)
+  t.after(() => broker.dispose())
+  const { sessionId } = await ctx.sessionController.create({})
 
   const p1 = requestApproval(sessionId, { toolName: 'bash', callId: 'c1' })
   const p2 = requestApproval(sessionId, { toolName: 'read', callId: 'c2' })
   assert.equal(broker.list(sessionId).length, 2)
+
   unload()
+
   assert.deepEqual(await Promise.all([p1, p2]), ['cancelled', 'cancelled'])
   assert.deepEqual(broker.list(sessionId), [])
   assert.equal(liveEffects(), 0)
 })
 
-test('guards fake ctx.on payloads and ignores already-decided approval/asked events when deriving requestId', async () => {
+test('handleRequest passes through unrelated payloads without recording pending approvals', async (t) => {
+  const { broker, registeredHandler } = minimalBroker()
+  t.after(() => broker.dispose())
+
+  assert.equal(await registeredHandler({ id: 'session-only', snapshotEvents: () => [] }, () => 'delegated'), 'delegated')
+  assert.equal(await registeredHandler(undefined), 'unavailable')
+  assert.deepEqual(broker.list(), [])
+})
+
+test('resolveRequestId ignores already-decided approval/asked events', async (t) => {
+  const { broker, registeredHandler } = minimalBroker()
+  t.after(() => broker.dispose())
+  const events = [
+    { type: 'approval/asked', seq: 1, data: { id: 'old-ask', toolName: 'bash', callId: 'c1' } },
+    { type: 'approval/decided', seq: 2, data: { id: 'old-ask', outcome: 'allowed-once' } },
+  ]
+  const session = { id: 's-1', snapshotEvents: () => events }
+
+  const pending = registeredHandler({ agent: { id: 's-1', session }, toolName: 'bash', callId: 'c2' }, async () => 'unavailable')
+  const [record] = broker.list('s-1')
+
+  assert.notEqual(record.requestId, 'old-ask')
+  assert.ok(record.requestId.length > 0)
+  broker.dispose()
+  assert.equal(await pending, 'cancelled')
+})
+
+function nextMicrotask() {
+  return new Promise((resolve) => queueMicrotask(resolve))
+}
+
+function minimalBroker() {
   let registeredHandler
   const ctx = {
     on: (name, handler) => {
@@ -129,19 +199,5 @@ test('guards fake ctx.on payloads and ignores already-decided approval/asked eve
     },
   }
   const broker = createApprovalBroker(ctx)
-  assert.equal(await registeredHandler({ id: 'session-only', snapshotEvents: () => [] }, () => 'delegated'), 'delegated')
-  assert.equal(await registeredHandler(undefined), 'unavailable')
-  assert.deepEqual(broker.list(), [])
-
-  const events = [
-    { type: 'approval/asked', seq: 1, data: { id: 'old-ask', toolName: 'bash', callId: 'c1' } },
-    { type: 'approval/decided', seq: 2, data: { id: 'old-ask', outcome: 'allowed-once' } },
-  ]
-  const session = { id: 's-1', snapshotEvents: () => events }
-  const pending = registeredHandler({ agent: { id: 's-1', session }, toolName: 'bash', callId: 'c2' }, async () => 'unavailable')
-  const [record] = broker.list('s-1')
-  assert.notEqual(record.requestId, 'old-ask')
-  assert.ok(record.requestId.length > 0)
-  broker.dispose()
-  assert.equal(await pending, 'cancelled')
-})
+  return { broker, registeredHandler }
+}
