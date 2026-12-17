@@ -56,3 +56,50 @@ test('workspace-delete takes this OS absolute path as a path and anything else a
   await exec(process.execPath, [cli, 'workspace-delete', 'ws-1'], { env })
   assert.deepEqual(bodies, [{ path: project }, { workspaceId: 'ws-1' }])
 })
+
+test('CLI workspace-purge dry-run and purge --keep-workspaces query sessions and workspaces', async (t) => {
+  const sessions = [
+    { sessionId: 's-arch', title: 'arch', updatedAt: '2026-09-13T21:02:13Z', archived: true, origin: 'root', parentSessionId: null },
+    { sessionId: 's-live', title: 'live', updatedAt: '2026-10-01T10:00:00Z', archived: false, origin: 'root', parentSessionId: null },
+  ]
+  const workspaces = [
+    { workspaceId: 'ws-arch', title: 'arch', path: '/tmp/ws-arch', sessionIds: ['s-arch'] },
+    { workspaceId: 'ws-mixed', title: 'mixed', path: '/tmp/ws-mixed', sessionIds: ['s-arch', 's-live'] },
+    { workspaceId: 'ws-empty', title: 'empty', path: '/tmp/ws-empty', sessionIds: [] },
+  ]
+  const server = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    if (request.url === '/bridge/sessions') return response.end(JSON.stringify({ items: sessions }))
+    if (request.url === '/bridge/workspaces') return response.end(JSON.stringify({ items: workspaces }))
+    response.writeHead(404).end()
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const env = { ...process.env, DSH_BRIDGE_URL: `http://127.0.0.1:${server.address().port}`, DSH_BRIDGE_TOKEN: 'test-only' }
+  const cli = fileURLToPath(new URL('../dshctl.js', import.meta.url))
+
+  const defaultPurge = JSON.parse((await exec(process.execPath, [cli, 'purge', '--all-archived', '--json'], { env })).stdout)
+  assert.equal(defaultPurge.dryRun, true)
+  assert.deepEqual(defaultPurge.workspacesToRemove.map((ws) => ws.workspaceId), ['ws-arch'])
+
+  const keptPurge = JSON.parse((await exec(process.execPath, [cli, 'purge', '--all-archived', '--keep-workspaces', '--json'], { env })).stdout)
+  assert.equal(keptPurge.dryRun, true)
+  assert.deepEqual(keptPurge.workspacesToRemove, [])
+
+  const wsPurgeJson = JSON.parse((await exec(process.execPath, [cli, 'workspace-purge', 'ws-arch', '--json'], { env })).stdout)
+  assert.equal(wsPurgeJson.dryRun, true)
+  assert.deepEqual(wsPurgeJson.plan.map(({ root }) => root.sessionId), ['s-arch'])
+  assert.deepEqual(wsPurgeJson.workspacesToRemove.map((ws) => ws.workspaceId), ['ws-arch'])
+
+  const wsEmptyText = (await exec(process.execPath, [cli, 'workspace-purge', '/tmp/ws-empty'], { env })).stdout
+  assert.match(wsEmptyText, /ws-empty/)
+  assert.match(wsEmptyText, /directories on disk are kept|kept/)
+
+  await assert.rejects(exec(process.execPath, [cli, 'workspace-purge', 'ws-mixed'], { env }), { code: 1, stderr: /s-live.*dshctl archive s-live/ })
+  await assert.rejects(exec(process.execPath, [cli, 'workspace-purge'], { env }), { code: 1 })
+
+  const helpOut = (await exec(process.execPath, [cli, '--help'])).stdout
+  assert.match(helpOut, /--keep-workspaces/)
+  assert.match(helpOut, /workspace-purge/)
+})

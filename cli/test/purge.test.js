@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, test } from 'node:test'
-import { planPurge, purgePlan, purgeSessions, renameWithRetry, requireNoRunningTurns, sessionIdsOf } from '../src/purge.js'
+import { planEmptyWorkspaces, planPurge, planWorkspacePurge, purgePlan, purgeSessions, renameWithRetry, requireNoRunningTurns, sessionIdsOf } from '../src/purge.js'
 
 const OWNER_ONLY = 0o600
 const NO_POSIX_MODES = process.platform === 'win32' && 'Windows has no POSIX mode bits'
@@ -127,3 +127,157 @@ function failingRename(codes) {
   rename.calls = 0
   return rename
 }
+
+test('purging the last session of a workspace removes that workspace entry while keeping its directory on disk', () => {
+  const projectDir = join(home, 'projects', 'app')
+  mkdirSync(projectDir, { recursive: true })
+  mkdirSync(join(home, 'sessions', '--app--', 'session-old'), { recursive: true })
+  writeJson(join(home, 'storages', 'workspace.json'), {
+    unit: { name: 'workspace', version: 2 },
+    global: { initialized: true, defaultWorkspaceId: 'ws-default', workspaceIds: ['ws-default', 'ws-app', 'ws-already-empty'], archivedSessionIds: ['session-old'] },
+    tables: {
+      workspaces: {
+        'ws-default': { path: join(home, 'default'), title: 'default', sessionIds: [] },
+        'ws-app': { path: projectDir, title: 'app', sessionIds: ['session-old'] },
+        'ws-already-empty': { path: join(home, 'empty'), title: 'empty', sessionIds: [] },
+      },
+    },
+  })
+
+  purgeSessions(home, ['session-old'])
+
+  const store = readJson(join(home, 'storages', 'workspace.json'))
+  assert.equal(store.tables.workspaces['ws-app'], undefined)
+  assert.deepEqual(store.global.workspaceIds, ['ws-default', 'ws-already-empty'])
+  assert.equal(existsSync(projectDir), true)
+})
+
+test('purge never removes defaultWorkspaceId or unrelated empty workspaces, even when explicitly targeted', () => {
+  mkdirSync(join(home, 'sessions', '--def--', 'session-old'), { recursive: true })
+  writeJson(join(home, 'storages', 'workspace.json'), {
+    unit: { name: 'workspace', version: 2 },
+    global: { initialized: true, defaultWorkspaceId: 'ws-default', workspaceIds: ['ws-default', 'ws-empty'], archivedSessionIds: ['session-old'] },
+    tables: {
+      workspaces: {
+        'ws-default': { path: join(home, 'default'), title: 'default', sessionIds: ['session-old'] },
+        'ws-empty': { path: join(home, 'empty'), title: 'empty', sessionIds: [] },
+      },
+    },
+  })
+
+  const plan = planPurge(ROWS, { ids: ['session-old'], allArchived: false })
+  const result = purgePlan(home, plan, { workspaceIds: ['ws-default'] })
+
+  assert.deepEqual(result.removedWorkspaceIds, [])
+  const store = readJson(join(home, 'storages', 'workspace.json'))
+  assert.deepEqual(store.tables.workspaces['ws-default'].sessionIds, [])
+  assert.deepEqual(store.global.workspaceIds, ['ws-default', 'ws-empty'])
+})
+
+test('purge with removeEmptyWorkspaces false keeps the emptied workspace', () => {
+  mkdirSync(join(home, 'sessions', '--app--', 'session-old'), { recursive: true })
+  writeJson(join(home, 'storages', 'workspace.json'), {
+    unit: { name: 'workspace', version: 2 },
+    global: { initialized: true, workspaceIds: ['ws-app'], archivedSessionIds: ['session-old'] },
+    tables: {
+      workspaces: {
+        'ws-app': { path: join(home, 'app'), title: 'app', sessionIds: ['session-old'] },
+      },
+    },
+  })
+
+  const plan = planPurge(ROWS, { ids: ['session-old'], allArchived: false })
+  const result = purgePlan(home, plan, { removeEmptyWorkspaces: false })
+
+  assert.deepEqual(result.removedWorkspaceIds, [])
+  const store = readJson(join(home, 'storages', 'workspace.json'))
+  assert.deepEqual(store.tables.workspaces['ws-app'].sessionIds, [])
+  assert.deepEqual(store.global.workspaceIds, ['ws-app'])
+})
+
+test('planEmptyWorkspaces returns only touched workspaces that become empty without mutating inputs', () => {
+  const workspaces = {
+    items: [
+      { workspaceId: 'ws-1', path: '/a', sessionIds: ['s1', 's2'] },
+      { workspaceId: 'ws-2', path: '/b', sessionIds: ['s3'] },
+      { workspaceId: 'ws-3', path: '/c', sessionIds: [] },
+    ],
+  }
+  const toDelete = ['s1', 's3']
+
+  const result = planEmptyWorkspaces(workspaces, new Set(toDelete))
+
+  assert.deepEqual(result.map((ws) => ws.workspaceId), ['ws-2'])
+  assert.deepEqual(workspaces.items[0].sessionIds, ['s1', 's2'])
+  assert.deepEqual(workspaces.items[1].sessionIds, ['s3'])
+})
+
+test('planWorkspacePurge resolves by id, exact path, or canonical symlink path and includes archived root subagents', () => {
+  const realDir = join(home, 'real-proj')
+  const linkDir = join(home, 'link-proj')
+  mkdirSync(realDir, { recursive: true })
+  symlinkSync(realDir, linkDir)
+  const workspaces = {
+    items: [
+      { workspaceId: 'ws-1', path: realDir, title: 'real', sessionIds: ['session-old', 'child'] },
+      { workspaceId: 'ws-empty', path: join(home, 'empty-proj'), title: 'empty', sessionIds: [] },
+    ],
+  }
+
+  const byId = planWorkspacePurge(ROWS, workspaces, 'ws-1')
+  assert.equal(byId.workspace.workspaceId, 'ws-1')
+  assert.deepEqual(sessionIdsOf(byId.sessions), ['session-old', 'child', 'grandchild'])
+
+  const byExact = planWorkspacePurge(ROWS, workspaces, realDir)
+  assert.equal(byExact.workspace.workspaceId, 'ws-1')
+
+  const byLink = planWorkspacePurge(ROWS, workspaces, linkDir)
+  assert.equal(byLink.workspace.workspaceId, 'ws-1')
+
+  const emptyPlan = planWorkspacePurge(ROWS, workspaces, 'ws-empty')
+  assert.equal(emptyPlan.workspace.workspaceId, 'ws-empty')
+  assert.deepEqual(emptyPlan.sessions, [])
+})
+
+test('planWorkspacePurge rejects unknown workspaces and workspaces containing unarchived sessions', () => {
+  const workspaces = {
+    items: [
+      { workspaceId: 'ws-mixed', path: '/mixed', sessionIds: ['session-old', 'session-kept'] },
+      { workspaceId: 'ws-orphan-sub', path: '/orphan', sessionIds: ['orphan-child'] },
+    ],
+  }
+  const rows = [
+    ...ROWS,
+    { sessionId: 'orphan-child', title: 'orphan', updatedAt: '2026-10-01T10:00:00Z', archived: false, origin: 'subagent', parentSessionId: 'session-kept' },
+  ]
+
+  assert.throws(() => planWorkspacePurge(rows, workspaces, 'ws-missing'), /no workspace/i)
+  assert.throws(() => planWorkspacePurge(rows, workspaces, 'ws-mixed'), /session-kept.*dshctl archive session-kept/)
+  assert.throws(() => planWorkspacePurge(rows, workspaces, 'ws-orphan-sub'), /dshctl archive/)
+})
+
+test('purgePlan removes an already-empty targeted workspace and aborts if target workspace gained an unarchived session on disk', () => {
+  const projectDir = join(home, 'target-proj')
+  mkdirSync(projectDir, { recursive: true })
+  writeJson(join(home, 'storages', 'workspace.json'), {
+    unit: { name: 'workspace', version: 2 },
+    global: { initialized: true, workspaceIds: ['ws-empty', 'ws-race'], archivedSessionIds: ['session-old'] },
+    tables: {
+      workspaces: {
+        'ws-empty': { path: projectDir, title: 'empty', sessionIds: [] },
+        'ws-race': { path: join(home, 'race'), title: 'race', sessionIds: ['session-old', 'session-kept'] },
+      },
+    },
+  })
+  mkdirSync(join(home, 'sessions', '--race--', 'session-old'), { recursive: true })
+
+  const emptyResult = purgePlan(home, [], { workspaceIds: ['ws-empty'] })
+  assert.deepEqual(emptyResult, { deletedLogs: [], removedWorkspaceIds: ['ws-empty'] })
+  assert.equal(readJson(join(home, 'storages', 'workspace.json')).tables.workspaces['ws-empty'], undefined)
+  assert.equal(existsSync(projectDir), true)
+
+  const plan = planPurge(ROWS, { ids: ['session-old'], allArchived: false })
+  assert.throws(() => purgePlan(home, plan, { workspaceIds: ['ws-race'] }), /session-kept.*nothing was deleted/)
+  assert.equal(existsSync(join(home, 'sessions', '--race--', 'session-old')), true)
+  assert.ok(readJson(join(home, 'storages', 'workspace.json')).tables.workspaces['ws-race'])
+})
