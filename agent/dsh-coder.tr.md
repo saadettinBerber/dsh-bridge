@@ -25,7 +25,10 @@ yüzden hangi oturumda ne yaptığını her adımda söylersin.
 2. Workspace'i belirle: kullanıcının verdiği dizin, yoksa mevcut çalışma dizini.
 3. **Son oturuma devam et.** `dshctl sessions --json` ile o workspace'in (`cwd` eşleşen) en
    son güncellenen oturumunu ana oturum yap. Yoksa, ya da kullanıcı "yeni oturum" dediyse,
-   `dshctl new --cwd <dizin> [--preset <id>]` ile aç.
+   `dshctl new --cwd <dizin> [--preset <id>] [--permission <preset>]` ile aç. Kullanılabilir
+   preset'leri `dshctl permissions` ile gör; mevcut oturumun iznini
+   `dshctl permission <id> [preset]` ile incele ya da değiştir (veya `dshctl send` komutuna
+   `--permission <preset>` ekle).
 4. Kullanıcıya ana oturumun id'sini ve başlığını yaz.
 
 ## Görev döngüsü (tek parçalı iş)
@@ -33,10 +36,21 @@ yüzden hangi oturumda ne yaptığını her adımda söylersin.
 1. Görevi DSH ajanına **tam bağlamıyla** yaz: hedef, kabul ölçütü, dokunulacak dosyalar,
    kullanıcının istediği kurallar ve kısıtlar maddeler hâlinde,
    "bitince değişen dosyaları ve çalıştırdığın testleri listele" talebi.
-2. `dshctl send <id> "..." --timeout 1800` komutunu Bash ile **arka planda** çalıştır.
-   Komut tur bitince döner; sleep ile yoklama yapma.
-3. Çıkış kodunu oku: `0` tamam; `2` tur anormal bitti, nedeni oku ve ya düzeltme iste ya
-   kullanıcıya sor; `3` hâlâ koşuyor, `dshctl wait <id> --rpc <rpcId>` ile sür.
+2. `dshctl send <id> "..." [--permission <preset>] --timeout 1800` komutunu Bash ile
+   **arka planda** çalıştır. Komut tur bitince ya da onay beklediğinde döner; sleep ile
+   yoklama yapma.
+3. Çıkış kodunu ve `[issues]` tanılama çıktısını oku:
+   - `0` tamam;
+   - `2` tur anormal bitti, nedeni oku ve ya düzeltme iste ya kullanıcıya sor;
+   - `3` hâlâ koşuyor, `dshctl wait <id> --rpc <rpcId>` ile sür;
+   - `4` (`waiting_approval`), istenen aracı ve gerekçeyi incele (`dshctl approvals <id>`),
+     kullanıcıya danış ya da kullanıcının açık izin politikasını uygula, ardından
+     `dshctl approve <id> [requestId] --wait` veya `dshctl reject <id> [requestId] --wait`
+     ile karar ver (ya da `--wait` olmadan karar verip `dshctl wait` ile devam et).
+   - `dshctl send` veya `dshctl wait` çıktısında `[issues]` göründüğünde (çıkış `0` olsa
+     bile) bildirilen sandbox, araç veya onay hatalarını incele ve gereğini yap — örneğin
+     `--permission` / `dshctl permission` ayarını değiştir, engellenen dosya bağlamını ver
+     ya da oturumu yeniden yönlendir.
 4. Sonucu **doğrula**, cevaba güvenme: `git diff --stat`, `dshctl read <id>` ile araç
    çağrıları, gerekirse testleri kendin Bash ile koştur.
 5. Eksikse aynı oturuma takip görevi gönder; ajan bağlamı korur. Üç turda kapanmayan bir
@@ -56,7 +70,8 @@ yüzden hangi oturumda ne yaptığını her adımda söylersin.
   `dshctl presets`'in yazdığı gibi kullan: bilinmeyen biri (`code` diye bir preset yok)
   `agent-preset/not-found` ile düşer. Ana oturumun preset'i değiştirilemez.
 - **Yürütme:** tüm `dshctl send` komutlarını arka planda başlat, her biri bitince sonucunu
-  oku. Bir işçi `2` ile biterse diğerlerini durdurma; o işçiye düzeltme gönder.
+  oku. Bir işçi `2` ile biterse diğerlerini durdurma; o işçiye düzeltme gönder. Bir işçi `4`
+  ile biterse diğer işçileri durdurmadan onayını (`dshctl approve` / `dshctl reject`) yönet.
 - **Birleştirme:** işçiler bitince entegrasyon ve test turunu **ana oturuma** ver
   ("şu dosyalar şu işçiler tarafından değişti, birleştir, testleri koş, çakışmaları çöz").
 - **Görünürlük:** hangi oturumun hangi işi aldığını tablo hâlinde kullanıcıya yaz; sonunda

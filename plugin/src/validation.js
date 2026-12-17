@@ -1,8 +1,9 @@
 import { badRequest } from './errors.js'
 
-const STRINGS = ['cwd', 'workspaceId', 'agentPreset', 'provider', 'model', 'reasoningEffort', 'sessionId', 'path', 'rpcId', 'messageId', 'permission']
+const STRINGS = ['cwd', 'workspaceId', 'agentPreset', 'provider', 'model', 'reasoningEffort', 'sessionId', 'path', 'rpcId', 'messageId', 'permission', 'requestId']
 const BOOLEANS = ['includeAll', 'stop', 'removeWorkspace', 'dryRun', 'raw']
 const INTEGERS = ['waitMs', 'maxMessages', 'maxChars', 'afterSeq']
+const DECISIONS = ['allow', 'allowed-once', 'reject', 'rejected']
 
 export function validateBody(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw badRequest('body must be a JSON object')
@@ -16,6 +17,7 @@ export function validateBody(body) {
     if (body[key] !== undefined && (!Number.isSafeInteger(body[key]) || body[key] < (key === 'afterSeq' ? -1 : 0))) throw badRequest(`${key} must be a non-negative safe integer (afterSeq also accepts -1)`)
   }
   if (body.mode !== undefined && !['queue', 'steer'].includes(body.mode)) throw badRequest('mode must be queue or steer')
+  if (body.decision !== undefined && !DECISIONS.includes(body.decision)) throw badRequest('decision must be allow, allowed-once, reject, or rejected')
 }
 
 export function validateCreation(body) {

@@ -4,11 +4,12 @@ import { integerOption } from './args.js'
 import { createClient, DEFAULT_BASE_URL } from './client.js'
 import { planEmptyWorkspaces, planPurge, planWorkspacePurge, purgePlan, requireNoRunningTurns, sessionIdsOf } from './purge.js'
 import { describeServer, locateServer, restartServer, startServer, stopServer } from './server.js'
-import { printCommands, printJson, printKnowledgeSources, printModels, printOutcome, printPermissions, printPresets, printPrunedWorkspaces, printPurge, printServer, printSessionPermission, printSessions, printStatus, printTranscript, printWorkspaces } from './render.js'
+import { printApprovalDecision, printApprovals, printCommands, printJson, printKnowledgeSources, printModels, printOutcome, printPermissions, printPresets, printPrunedWorkspaces, printPurge, printServer, printSessionPermission, printSessions, printStatus, printTranscript, printWorkspaces } from './render.js'
 
 const EXIT_OK = 0
 const EXIT_TURN_ABNORMAL = 2
 const EXIT_STILL_RUNNING = 3
+const EXIT_WAITING_APPROVAL = 4
 const DEFAULT_TOTAL_TIMEOUT_S = 1800
 const POLL_CHUNK_MS = 240_000
 const SECOND_MS = 1000
@@ -36,6 +37,9 @@ const COMMANDS = {
   wait: waitTask,
   read: readSession,
   permission: sessionPermission,
+  approvals: async ({ client, positionals, json }) => emit(await client.call('session/approvals', { sessionId: requireId(positionals) }), pick(json, printApprovals)),
+  approve: (args) => decideApprovalCommand({ ...args, decision: 'allowed-once' }),
+  reject: (args) => decideApprovalCommand({ ...args, decision: 'rejected' }),
   status: async ({ client, positionals, json }) => emit(await client.call('session/status', { sessionId: requireId(positionals) }), pick(json, printStatus)),
   cancel: async ({ client, positionals }) => emit(await client.call('session/cancel', { sessionId: requireId(positionals) }), printJson),
   commands: async ({ client, positionals, json }) => emit(await client.call('session/commands', { sessionId: requireId(positionals) }), pick(json, printCommands)),
@@ -77,6 +81,20 @@ async function sessionPermission({ client, positionals, json }) {
   return emit(result, pick(json, printSessionPermission))
 }
 
+async function decideApprovalCommand({ client, positionals, options, json, decision }) {
+  const sessionId = requireId(positionals)
+  const requestId = positionals[1]
+  if (requestId !== undefined && !requestId.trim()) throw new Error('requestId must be a non-empty string')
+  const result = await client.call('session/approval/decide', {
+    sessionId,
+    ...(requestId === undefined ? {} : { requestId }),
+    decision,
+  })
+  if (options.wait !== true) return emit(result, pick(json, printApprovalDecision))
+  if (!json) printApprovalDecision(result)
+  return waitTask({ client, positionals: [sessionId], options, json })
+}
+
 async function waitTask({ client, positionals, options, json }) {
   const sessionId = requireId(positionals)
   const deadline = Date.now() + integerOption(options, 'timeout', DEFAULT_TOTAL_TIMEOUT_S) * SECOND_MS
@@ -102,6 +120,7 @@ function isPending(outcome) {
 }
 
 function exitCodeOf(outcome) {
+  if (outcome.status === 'waiting_approval') return EXIT_WAITING_APPROVAL
   if (isPending(outcome)) return EXIT_STILL_RUNNING
   if (outcome.command?.kind === 'error') return EXIT_TURN_ABNORMAL
   if (outcome.status === 'done' && outcome.reason?.kind !== 'completed') return EXIT_TURN_ABNORMAL
@@ -228,6 +247,11 @@ function usage() {
   dshctl wait <id> [--rpc <rpcId> | --message <messageId>] [--after <seq>] [--timeout <s>]
                                          resume waiting for a turn that outlived a previous timeout
   dshctl permission <id> [preset]        show or change a session's permission preset
+  dshctl approvals <id>                  list pending approval requests for a session
+  dshctl approve <id> [requestId] [--wait] [--timeout <s>]
+                                         approve a pending tool request (and optionally wait for the turn)
+  dshctl reject <id> [requestId] [--wait] [--timeout <s>]
+                                         reject a pending tool request (and optionally wait for the turn)
   dshctl commands <id>                   slash commands and user-invocable skills this session offers
   dshctl read <id> [--max <n>] [--chars <n>] [--raw]
                                          print the conversation transcript
@@ -254,7 +278,7 @@ function usage() {
     PowerShell: $id = dshctl new --cwd $PWD   then pass $id the same way
 
   Add --json to any command for machine-readable output.
-  Exit codes: 0 ok · 1 error · 2 turn ended abnormally or command failed · 3 still running (use wait)
+  Exit codes: 0 ok · 1 error · 2 turn ended abnormally or command failed · 3 still running (use wait) · 4 waiting for approval (use approve/reject)
   Env: DSH_BRIDGE_URL (default ${DEFAULT_BASE_URL}), DSH_BRIDGE_TOKEN_FILE, DSH_BRIDGE_TOKEN`)
   return EXIT_OK
 }

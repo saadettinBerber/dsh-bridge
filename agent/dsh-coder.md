@@ -26,7 +26,11 @@ in, so say which session you are working in at every step.
 2. Determine the workspace: the directory the user named, else the current working directory.
 3. **Continue the latest session.** With `dshctl sessions --json`, take the most recently
    updated session whose `cwd` matches that workspace as the main session. If there is none,
-   or the user said "new session", open one with `dshctl new --cwd <dir> [--preset <id>]`.
+   or the user said "new session", open one with
+   `dshctl new --cwd <dir> [--preset <id>] [--permission <preset>]`.
+   Check available presets with `dshctl permissions`, and inspect or update an existing
+   session's preset with `dshctl permission <id> [preset]` (or pass `--permission <preset>` on
+   `dshctl send`).
 4. Tell the user the main session's id and title.
 
 ## Task loop (single-piece work)
@@ -34,11 +38,20 @@ in, so say which session you are working in at every step.
 1. Write the task for the DSH agent **with full context**: goal, acceptance criteria, files
    to touch, the rules and constraints the user asked for as a bullet list, and the request
    "when done, list the files you changed and the tests you ran".
-2. Run `dshctl send <id> "..." --timeout 1800` through Bash **in the background**. The
-   command returns when the turn ends; do not poll with sleeps.
-3. Read the exit code: `0` done; `2` the turn ended abnormally, read the reason and either
-   ask for a fix or ask the user; `3` still running, continue with
-   `dshctl wait <id> --rpc <rpcId>`.
+2. Run `dshctl send <id> "..." [--permission <preset>] --timeout 1800` through Bash **in the
+   background**. The command returns when the turn ends or pauses for approval; do not poll
+   with sleeps.
+3. Read the exit code and `[issues]` diagnostics:
+   - `0` done;
+   - `2` the turn ended abnormally, read the reason and either ask for a fix or ask the user;
+   - `3` still running, continue with `dshctl wait <id> --rpc <rpcId>`;
+   - `4` (`waiting_approval`), inspect the requested tool and reason (`dshctl approvals <id>`),
+     consult the user or apply the user's explicit permission policy, then decide with
+     `dshctl approve <id> [requestId] --wait` or `dshctl reject <id> [requestId] --wait` (or
+     decide without `--wait` and resume with `dshctl wait`).
+   - Whenever `[issues]` appears in `dshctl send` or `dshctl wait` output (even on exit `0`),
+     inspect the reported sandbox, tool, or approval errors and act accordingly — for example,
+     adjust `--permission` / `dshctl permission`, supply blocked file context, or re-steer.
 4. **Verify** the result, do not trust the answer: `git diff --stat`, `dshctl read <id>` for
    the tool calls, and run the tests yourself through Bash when needed.
 5. If something is missing, send a follow-up task to the same session; the agent keeps its
@@ -58,7 +71,9 @@ When the work splits, open several DSH sessions; each one is an independent DSH 
   Use the ids exactly as `dshctl presets` prints them: an unknown one (there is no `code`
   preset) fails with `agent-preset/not-found`. The main session's preset cannot be changed.
 - **Execution:** start every `dshctl send` in the background and read each result as it
-  finishes. If one worker exits `2`, do not stop the others; send that worker a fix.
+  finishes. If one worker exits `2`, do not stop the others; send that worker a fix. If a
+  worker exits `4`, handle its approval (`dshctl approve` / `dshctl reject`) without
+  stopping the other workers.
 - **Merge:** when the workers are done, give the integration and test round to the **main
   session** ("these files were changed by these workers; merge, run the tests, resolve
   conflicts").

@@ -1,5 +1,5 @@
 import { notFound } from './errors.js'
-import { summarizeTurn } from './transcript.js'
+import { summarizeTurn, summarizeTurnIssues } from './transcript.js'
 
 /**
  * Resolve the outcome of one user message: first it must be claimed into a
@@ -9,21 +9,44 @@ import { summarizeTurn } from './transcript.js'
  * Every phase is re-probed from the live session log, so a caller that timed
  * out can resume the wait with the same key.
  */
-export async function awaitPromptOutcome(ctx, { sessionId, rpcId, messageId, timeoutMs }) {
+export async function awaitPromptOutcome(ctx, { sessionId, rpcId, messageId, timeoutMs, approvals }) {
   const deadline = Date.now() + timeoutMs
   const key = { rpcId, messageId }
   const claimed = await waitUntil(ctx, sessionId, deadline, (session) => userMessageSeq(session, key))
   if (claimed === undefined) return { status: 'queued', sessionId, ...key }
-  return awaitTurnEndAfter(ctx, { sessionId, ...key, afterSeq: claimed, deadline })
+  return awaitTurnEndAfter(ctx, { sessionId, ...key, afterSeq: claimed, deadline, approvals })
 }
 
-export async function awaitTurnEndAfter(ctx, { sessionId, rpcId, messageId, afterSeq, deadline }) {
-  const ended = await waitUntil(ctx, sessionId, deadline, (session) => turnEndAfter(session, afterSeq))
-  if (ended === undefined) return { status: 'running', sessionId, rpcId, messageId, afterSeq }
+export async function awaitTurnEndAfter(ctx, { sessionId, rpcId, messageId, afterSeq, deadline, approvals }) {
+  const result = await waitUntil(ctx, sessionId, deadline, (session) => probeTurnOrApproval(session, sessionId, afterSeq, approvals), approvals)
   const session = ctx.sessions.get(sessionId)
+  if (result?.type === 'approval') {
+    const issues = session ? summarizeTurnIssues(session.snapshotEvents(), afterSeq) : []
+    return {
+      status: 'waiting_approval',
+      sessionId,
+      rpcId,
+      messageId,
+      afterSeq,
+      pendingApprovals: result.pendingApprovals,
+      ...(issues.length === 0 ? {} : { issues }),
+    }
+  }
+  if (result === undefined) {
+    const issues = session ? summarizeTurnIssues(session.snapshotEvents(), afterSeq) : []
+    return { status: 'running', sessionId, rpcId, messageId, afterSeq, ...(issues.length === 0 ? {} : { issues }) }
+  }
   if (session === undefined) throw notFound('session left the live store before its turn could be read', { sessionId })
   await ctx.sessions.flush(session)
-  return { status: 'done', sessionId, rpcId, messageId, ...summarizeTurn(session.snapshotEvents(), afterSeq, ended) }
+  return { status: 'done', sessionId, rpcId, messageId, ...summarizeTurn(session.snapshotEvents(), afterSeq, result.seq) }
+}
+
+function probeTurnOrApproval(session, sessionId, afterSeq, approvals) {
+  const ended = turnEndAfter(session, afterSeq)
+  if (ended !== undefined) return { type: 'done', seq: ended }
+  const pendingApprovals = approvals?.list(sessionId) ?? []
+  if (pendingApprovals.length > 0) return { type: 'approval', pendingApprovals }
+  return undefined
 }
 
 /** The log after `afterSeq`, waiting until something is appended or the deadline passes (then nothing). */
@@ -35,7 +58,7 @@ export async function awaitEventsAfter(ctx, { sessionId, afterSeq, deadline }) {
   return events ?? []
 }
 
-export function liveStatus(ctx, sessionId) {
+export function liveStatus(ctx, sessionId, approvals) {
   const agent = ctx.agents.get(sessionId)
   const session = ctx.sessions.get(sessionId)
   return {
@@ -44,6 +67,7 @@ export function liveStatus(ctx, sessionId) {
     running: agent?.status === 'running',
     seq: session?.seq ?? -1,
     lastTurn: session === undefined ? undefined : lastTurnStart(session)?.data?.turn,
+    pendingApprovals: approvals ? approvals.list(sessionId) : [],
   }
 }
 
@@ -72,32 +96,30 @@ function lastTurnStart(session) {
   return session.snapshotEvents().findLast((event) => event.type === 'turn/start')
 }
 
-/** Probe now, then on every event of this session, until the probe yields a value or the deadline passes. */
-function waitUntil(ctx, sessionId, deadline, probe) {
+/** Probe now, then on every event of this session (or approval change), until the probe yields a value or the deadline passes. */
+function waitUntil(ctx, sessionId, deadline, probe, approvals) {
   const probeNow = () => {
     const session = ctx.sessions.get(sessionId)
     return session === undefined ? undefined : probe(session)
   }
   const immediate = probeNow()
   if (immediate !== undefined) return Promise.resolve(immediate)
-  return new Promise((resolve) => subscribeUntil(ctx, sessionId, deadline, probeNow, resolve))
+  return new Promise((resolve) => subscribeUntil(ctx, sessionId, deadline, probeNow, resolve, approvals))
 }
 
 /** `global` because session events are emitted from Agent scopes; dsh's own follow() listens the same way. */
-function subscribeUntil(ctx, sessionId, deadline, probeNow, resolve) {
+function subscribeUntil(ctx, sessionId, deadline, probeNow, resolve, approvals) {
   let settled = false
   const finish = (value) => {
     if (settled) return
     settled = true
     unsubscribe()
+    unsubscribeApprovals?.()
     clearTimeout(timer)
     void release()
     resolve(value)
   }
-  // Ends the wait when the plugin unloads, so a pending timer never holds a stopping dsh web open.
-  const release = ctx.effect(() => () => finish(undefined), 'dsh-bridge: pending wait')
-  const unsubscribe = ctx.on('session/event', (session) => {
-    if (session.id !== sessionId) return
+  const checkProbe = () => {
     try {
       const value = probeNow()
       if (value !== undefined) finish(value)
@@ -105,6 +127,12 @@ function subscribeUntil(ctx, sessionId, deadline, probeNow, resolve) {
       console.warn('[dsh-bridge] turn-waiter probe failed; giving up this wait:', error)
       finish(undefined)
     }
+  }
+  // Ends the wait when the plugin unloads, so a pending timer never holds a stopping dsh web open.
+  const release = ctx.effect(() => () => finish(undefined), 'dsh-bridge: pending wait')
+  const unsubscribe = ctx.on('session/event', (session) => {
+    if (session.id === sessionId) checkProbe()
   }, { global: true })
+  const unsubscribeApprovals = approvals?.onChange(() => checkProbe())
   const timer = setTimeout(() => finish(undefined), Math.max(0, deadline - Date.now()))
 }

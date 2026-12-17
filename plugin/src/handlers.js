@@ -1,5 +1,6 @@
 import { realpath } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { createApprovalBroker } from './approval-broker.js'
 import { badRequest, BridgeError, notFound, sessionBusy } from './errors.js'
 import { createDshApi } from './dsh-api.js'
 import { describeKnowledgeSources } from './knowledge-sources.js'
@@ -15,6 +16,7 @@ const DEFAULT_WAIT_MS = 60_000
 /** Session routes only; `health` belongs to the route so it answers before these are attached. */
 export function createHandlers(ctx, options) {
   const api = createDshApi(ctx)
+  const approvals = createApprovalBroker(ctx)
   const pollMs = (requested) => Math.min(requested ?? DEFAULT_WAIT_MS, options.maxPollMs)
   const metadata = serialQueue()
   const writers = new Set()
@@ -32,14 +34,16 @@ export function createHandlers(ctx, options) {
     'session/permission': (body) => metadata(() => handleSessionPermission(api, body)),
     'session/send': async (body) => {
       const id = requireSessionId(body)
-      if (writers.has(id) || (body.mode !== 'steer' && liveStatus(ctx, id).running)) throw sessionBusy()
+      if (writers.has(id) || (body.mode !== 'steer' && liveStatus(ctx, id, approvals).running)) throw sessionBusy()
       writers.add(id)
-      try { return await sendPrompt(ctx, api, body, pollMs(body.waitMs)) } finally { writers.delete(id) }
+      try { return await sendPrompt(ctx, api, body, pollMs(body.waitMs), approvals) } finally { writers.delete(id) }
     },
-    'session/wait': (body) => waitPrompt(ctx, body, pollMs(body.waitMs)),
+    'session/wait': (body) => waitPrompt(ctx, body, pollMs(body.waitMs), approvals),
     'session/read': (body) => readSession(api, body),
     'session/events': (body) => readEvents(ctx, body, Math.min(body.waitMs ?? 0, options.maxPollMs)),
-    'session/status': (body) => liveStatus(ctx, requireSessionId(body)),
+    'session/status': (body) => liveStatus(ctx, requireSessionId(body), approvals),
+    'session/approvals': (body) => ({ sessionId: requireSessionId(body), items: approvals.list(requireSessionId(body)) }),
+    'session/approval/decide': (body) => decideApproval(approvals, body),
     'session/cancel': (body) => api.cancel(requireSessionId(body)),
     'session/commands': (body) => listCommands(api, requireSessionId(body)),
     'session/archive': (body) => metadata(() => archiveSession(api, body)),
@@ -168,7 +172,7 @@ async function handleSessionPermission(api, body) {
 }
 
 /** A line the web composer would run as a host command runs as one here too; everything else, skills included, is a prompt. */
-async function sendPrompt(ctx, api, body, waitMs) {
+async function sendPrompt(ctx, api, body, waitMs, approvals) {
   const sessionId = requireSessionId(body)
   if (typeof body.text !== 'string' || body.text.trim() === '') throw badRequest('text is required')
   if (body.permission !== undefined) await api.selectSessionPermission(sessionId, body.permission, { live: true })
@@ -176,23 +180,29 @@ async function sendPrompt(ctx, api, body, waitMs) {
   if (command !== undefined) return command
   const mode = body.mode === 'steer' ? 'steer' : 'queue'
   const rpcId = await api.prompt({ sessionId, mode, text: body.text })
-  return awaitPromptOutcome(ctx, { sessionId, rpcId, timeoutMs: waitMs })
+  return awaitPromptOutcome(ctx, { sessionId, rpcId, timeoutMs: waitMs, approvals })
 }
 
-function waitPrompt(ctx, body, waitMs) {
+function waitPrompt(ctx, body, waitMs, approvals) {
   const sessionId = requireSessionId(body)
   if (['rpcId', 'messageId', 'afterSeq'].filter((key) => body[key] !== undefined).length > 1) throw badRequest('use only one of rpcId, messageId or afterSeq')
   const deadline = Date.now() + waitMs
-  if (typeof body.rpcId === 'string') return awaitPromptOutcome(ctx, { sessionId, rpcId: body.rpcId, timeoutMs: waitMs })
-  if (typeof body.messageId === 'string') return awaitPromptOutcome(ctx, { sessionId, messageId: body.messageId, timeoutMs: waitMs })
-  if (Number.isInteger(body.afterSeq)) return awaitTurnEndAfter(ctx, { sessionId, afterSeq: body.afterSeq, deadline })
-  return waitCurrentTurn(ctx, sessionId, deadline)
+  if (typeof body.rpcId === 'string') return awaitPromptOutcome(ctx, { sessionId, rpcId: body.rpcId, timeoutMs: waitMs, approvals })
+  if (typeof body.messageId === 'string') return awaitPromptOutcome(ctx, { sessionId, messageId: body.messageId, timeoutMs: waitMs, approvals })
+  if (Number.isInteger(body.afterSeq)) return awaitTurnEndAfter(ctx, { sessionId, afterSeq: body.afterSeq, deadline, approvals })
+  return waitCurrentTurn(ctx, sessionId, deadline, approvals)
 }
 
-function waitCurrentTurn(ctx, sessionId, deadline) {
-  const status = liveStatus(ctx, sessionId)
+function waitCurrentTurn(ctx, sessionId, deadline, approvals) {
+  const status = liveStatus(ctx, sessionId, approvals)
   if (!status.running) return { status: 'idle', ...status }
-  return awaitTurnEndAfter(ctx, { sessionId, afterSeq: openTurnStartSeq(ctx, sessionId) ?? status.seq, deadline })
+  return awaitTurnEndAfter(ctx, { sessionId, afterSeq: openTurnStartSeq(ctx, sessionId) ?? status.seq, deadline, approvals })
+}
+
+function decideApproval(approvals, body) {
+  const sessionId = requireSessionId(body)
+  if (typeof body.decision !== 'string') throw badRequest('decision is required')
+  return approvals.decide({ sessionId, requestId: body.requestId, decision: body.decision })
 }
 
 async function readSession(api, body) {

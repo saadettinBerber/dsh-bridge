@@ -245,7 +245,7 @@ test('CLI exits 4 on waiting_approval and renders pending approvals and [issues]
   assert.match(doneOut, /read \(secret\.txt\) \[EACCES\]: sandbox denied/)
 
   await assert.rejects(
-    exec(process.execPath, [cli, 'wait', 's-1', '--rpc', 'rpc-1'], { env }),
+    exec(process.execPath, [cli, 'wait', 's-1', '--rpc', 'rpc-1', '--timeout', '0'], { env }),
     (err) => err.code === 3 && /\[issues\]/.test(err.stdout) && /sandbox denied/.test(err.stdout),
   )
 })

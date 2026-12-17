@@ -56,6 +56,17 @@ export function printSessionPermission({ sessionId, available, permission }) {
   console.log(`${sessionId}: ${permission}`)
 }
 
+export function printApprovals({ items }) {
+  if (items.length === 0) return console.log('(no pending approvals)')
+  for (const item of items) {
+    console.log(`${item.requestId}  ${item.toolName}${item.reason ? ` — ${item.reason}` : ''}`)
+  }
+}
+
+export function printApprovalDecision({ sessionId, requestId, outcome }) {
+  console.log(`${sessionId}: ${outcome} (${requestId})`)
+}
+
 export function printPurge({ dryRun, plan, workspacesToRemove = [], deleted = [], removedWorkspaceIds, server }) {
   if (plan.length === 0 && workspacesToRemove.length === 0) return console.log('nothing to purge: no matching archived session')
   if (plan.length > 0) printPurgedSessions(dryRun, plan)
@@ -101,9 +112,24 @@ export function printOutcome(outcome) {
   if (outcome.command) printCommandResult(outcome.command)
   if (outcome.status === 'command') return
   if (outcome.status === 'done') return printDone(outcome)
+  if (outcome.status === 'waiting_approval') return printWaitingApproval(outcome)
   console.log(`[${outcome.status}] session ${outcome.sessionId}`)
   if (outcome.rpcId) console.log(`resume with: dshctl wait ${outcome.sessionId} --rpc ${outcome.rpcId}`)
   if (outcome.messageId) console.log(`resume with: dshctl wait ${outcome.sessionId} --message ${outcome.messageId}`)
+  printIssues(outcome.issues)
+}
+
+function printWaitingApproval(outcome) {
+  console.log(`[waiting_approval] session ${outcome.sessionId}`)
+  for (const item of outcome.pendingApprovals ?? []) {
+    console.log(`  ${item.requestId}  ${item.toolName}${item.reason ? ` — ${item.reason}` : ''}`)
+    console.log(`  approve: dshctl approve ${outcome.sessionId} ${item.requestId}`)
+    console.log(`  reject: dshctl reject ${outcome.sessionId} ${item.requestId}`)
+  }
+  if (outcome.rpcId) console.log(`resume: dshctl wait ${outcome.sessionId} --rpc ${outcome.rpcId}`)
+  else if (outcome.messageId) console.log(`resume: dshctl wait ${outcome.sessionId} --message ${outcome.messageId}`)
+  else if (outcome.afterSeq !== undefined) console.log(`resume: dshctl wait ${outcome.sessionId} --after ${outcome.afterSeq}`)
+  printIssues(outcome.issues)
 }
 
 /** A host command's result never enters the conversation; it is printed here or nowhere. */
@@ -130,6 +156,25 @@ function printDone(outcome) {
   console.log(outcome.answer === '' ? '(no assistant text in this turn)' : outcome.answer)
   console.log(`\n--- turn ${outcome.turn ?? '?'} ${reason}${tools ? ` | tools: ${tools}` : ''} | seq ${outcome.fromSeq}..${outcome.endSeq} ---`)
   if (outcome.reason?.kind === 'error') console.log(`error: ${JSON.stringify(outcome.reason.error)}`)
+  printIssues(outcome.issues)
+}
+
+function printIssues(issues) {
+  if (!Array.isArray(issues) || issues.length === 0) return
+  console.log('[issues]')
+  for (const issue of issues) {
+    if (issue.kind === 'tool_error') {
+      const tool = issue.toolName ?? 'tool'
+      const target = issue.target ? ` (${issue.target})` : ''
+      const code = issue.code ?? issue.errorName
+      const label = code ? ` [${code}]` : ''
+      console.log(`  - tool_error ${tool}${target}${label}: ${issue.message}`)
+    } else if (issue.kind === 'approval') {
+      const tool = issue.toolName ?? 'tool'
+      const reason = issue.reason ? `: ${issue.reason}` : ''
+      console.log(`  - approval ${tool} -> ${issue.outcome}${reason}`)
+    }
+  }
 }
 
 export function printTranscript({ items, hasMore, title }) {
@@ -143,12 +188,31 @@ function formatItem(item) {
     case 'user': return `\n[user #${item.seq}]\n${item.text}`
     case 'assistant': return `\n[assistant #${item.seq} turn ${item.turn}]\n${item.text}`
     case 'tool_call': return `  → ${item.name}(${item.arguments})`
-    case 'tool_result': return `  ← ${item.error ? 'ERROR ' : ''}${item.text}`
+    case 'tool_result': return formatToolResult(item)
+    case 'approval': return formatApproval(item)
     case 'context': return `[context via ${item.via} #${item.seq}] ${item.text}`
     case 'developer': return `[developer via ${item.via} #${item.seq}] ${item.text}`
     case 'turn': return item.phase === 'end' ? `-- turn ${item.turn} ${item.reason?.kind ?? ''} --` : `-- turn ${item.turn} start --`
     default: return ''
   }
+}
+
+function formatToolResult(item) {
+  const tool = item.toolName ? `${item.toolName} ` : ''
+  const failed = item.error !== undefined || item.isError === true
+  const code = item.error?.code ? `[${item.error.code}] ` : ''
+  const status = failed ? `ERROR ${code}` : ''
+  const body = item.text || item.error?.reason || ''
+  const detail = item.error?.reason && item.text && item.error.reason !== item.text ? ` (${item.error.reason})` : ''
+  return `  ← ${tool}${status}${body}${detail}`
+}
+
+function formatApproval(item) {
+  if (item.phase === 'asked') {
+    const reason = item.reason ? ` — ${item.reason}` : ''
+    return `[approval asked #${item.seq}] ${item.requestId} ${item.toolName}${reason}`
+  }
+  return `[approval decided #${item.seq}] ${item.requestId} -> ${item.outcome}`
 }
 
 export function printServer(server) {
@@ -162,5 +226,6 @@ export function printServer(server) {
 }
 
 export function printStatus(status) {
-  console.log(`${status.sessionId}: ${status.live ? (status.running ? 'running' : 'idle') : 'cold'} seq=${status.seq} lastTurn=${status.lastTurn ?? '-'}`)
+  const waiting = status.pendingApprovals?.length > 0 ? ` waiting_approval=${status.pendingApprovals.length}` : ''
+  console.log(`${status.sessionId}: ${status.live ? (status.running ? 'running' : 'idle') : 'cold'} seq=${status.seq} lastTurn=${status.lastTurn ?? '-'}${waiting}`)
 }

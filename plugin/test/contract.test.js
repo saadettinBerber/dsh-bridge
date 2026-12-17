@@ -232,10 +232,12 @@ test('session/send returns waiting_approval with issues; session/approvals and s
   const { sessionId } = (await call('session/create')).body
   const session = ctx.sessions.get(sessionId)
 
+  let triggered = false
   let approvalPromise
   const unlisten = ctx.on('session/event', () => {
     const events = session.snapshotEvents()
-    if (events.some((e) => e.type === 'user/message') && !approvalPromise) {
+    if (events.some((e) => e.type === 'user/message') && !triggered) {
+      triggered = true
       session.append('tool/call', { callId: 'c1', name: 'read', arguments: '{"path":"protected.env"}' })
       session.append('tool/result', { turn: 1, callId: 'c1', message: { isError: true, content: [{ type: 'text', text: 'EACCES' }] } })
       session.append('approval/asked', { id: 'ask-route-1', toolName: 'bash', callId: 'c2', reason: 'needs shell' })
